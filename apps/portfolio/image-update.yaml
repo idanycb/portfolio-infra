@@ -3,7 +3,7 @@ apiVersion: image.toolkit.fluxcd.io/v1
 kind: ImageRepository
 metadata:
   name: portfolio
-  namespace: apps
+  namespace: portfolio
 spec:
   image: ghcr.io/idanycb/portfolio
   interval: 5h
@@ -12,7 +12,7 @@ apiVersion: image.toolkit.fluxcd.io/v1
 kind: ImagePolicy
 metadata:
   name: portfolio-policy
-  namespace: apps
+  namespace: portfolio
 spec:
   imageRepositoryRef:
     name: portfolio
@@ -23,7 +23,7 @@ apiVersion: image.toolkit.fluxcd.io/v1
 kind: ImageUpdateAutomation
 metadata:
   name: portfolio-update
-  namespace: apps
+  namespace: portfolio
 spec:
   interval: 30m
   sourceRef:
