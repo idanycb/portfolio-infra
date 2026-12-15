@@ -1,6 +1,6 @@
 # Shared by `make cluster-bootstrap` (helm install) and the self-managing Argo CD Application.
 global:
-  # The UI is never exposed; admin access is `kubectl port-forward` over Tailscale.
+  # The UI is never exposed; admin access is `kubectl port-forward` through the Bastion tunnel (`infra tunnel`).
   domain: argocd.invalid
   # Policies live in manifests/networkpolicy.yaml, so every namespace reads the same way.
   networkPolicy:
