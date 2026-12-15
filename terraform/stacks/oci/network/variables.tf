@@ -23,33 +23,3 @@ variable "enable_data_subnet" {
   type        = bool
   default     = false
 }
-
-variable "enable_bastion" {
-  description = "Create a managed OCI Bastion in the management subnet."
-  type        = bool
-  default     = false
-}
-
-variable "bastion_client_cidrs" {
-  description = "Client IPv4 addresses allowed to open Bastion sessions, each as a single-host /32 (for example 203.0.113.10/32). Required when enable_bastion is true."
-  type        = list(string)
-  default     = []
-
-  validation {
-    condition     = !var.enable_bastion || length(var.bastion_client_cidrs) > 0
-    error_message = "Set at least one bastion_client_cidrs entry when enable_bastion is true."
-  }
-
-  validation {
-    condition     = length(var.bastion_client_cidrs) <= 20
-    error_message = "OCI Bastion accepts at most 20 client CIDR blocks."
-  }
-
-  validation {
-    condition = alltrue([
-      for cidr in var.bastion_client_cidrs :
-      can(cidrnetmask(cidr)) && endswith(cidr, "/32") && !startswith(cidr, "0.")
-    ])
-    error_message = "Each bastion_client_cidrs entry must be a single IPv4 host as /32, such as 203.0.113.10/32. Ranges and addresses in 0.0.0.0/8 are rejected."
-  }
-}

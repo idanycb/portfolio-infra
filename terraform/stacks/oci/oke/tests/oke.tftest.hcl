@@ -53,14 +53,12 @@ override_data {
       vcn_cidr                = "10.10.0.0/16"
       kubernetes_service_cidr = "10.240.0.0/16"
       subnet_ids = {
-        edge          = "ocid1.subnet.oc1..edge"
         control_plane = "ocid1.subnet.oc1..cp"
         workers       = "ocid1.subnet.oc1..workers"
         pods          = "ocid1.subnet.oc1..pods"
         management    = "ocid1.subnet.oc1..mgmt"
       }
       nsg_ids = {
-        edge          = "ocid1.networksecuritygroup.oc1..edge"
         control_plane = "ocid1.networksecuritygroup.oc1..cp"
         workers       = "ocid1.networksecuritygroup.oc1..workers"
         pods          = "ocid1.networksecuritygroup.oc1..pods"

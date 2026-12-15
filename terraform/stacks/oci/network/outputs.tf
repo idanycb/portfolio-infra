@@ -14,11 +14,8 @@ output "vcn_cidr" {
 }
 
 output "subnet_ids" {
-  description = "Subnet OCIDs by role: edge, control_plane, workers, pods, management and optional data."
-  value = merge(
-    { for key, subnet in module.network.provisioned_subnet_ids : key => subnet.id },
-    { edge = oci_core_subnet.edge.id },
-  )
+  description = "Subnet OCIDs by role: control_plane, workers, pods, management and optional data."
+  value       = { for key, subnet in module.network.provisioned_subnet_ids : key => subnet.id }
 }
 
 output "subnet_cidrs" {
@@ -26,24 +23,14 @@ output "subnet_cidrs" {
   value       = local.subnet_cidrs
 }
 
-output "edge_ipv6_cidr" {
-  description = "IPv6 /64 of the edge subnet, carved from the VCN's OCI-allocated /56."
-  value       = one(oci_core_subnet.edge.ipv6cidr_blocks)
-}
-
 output "nsg_ids" {
-  description = "NSG OCIDs by role: edge, control_plane, workers, pods, management and optional data."
+  description = "NSG OCIDs by role: control_plane, workers, pods, management and optional data."
   value       = { for key, nsg in module.network.provisioned_network_security_group_ids : key => nsg.id }
 }
 
 output "route_table_ids" {
-  description = "Route table OCIDs: edge, private, control_plane and optional isolated."
+  description = "Route table OCIDs: private, control_plane and optional isolated."
   value       = { for key in keys(local.route_tables) : key => module.network.provisioned_route_table_ids[key].id }
-}
-
-output "internet_gateway_id" {
-  description = "OCID of the Internet Gateway."
-  value       = module.network.provisioned_internet_gateway_ids["IGW"].id
 }
 
 output "nat_gateway_id" {
@@ -62,8 +49,8 @@ output "service_gateway_id" {
 }
 
 output "bastion_id" {
-  description = "OCID of the managed Bastion, or null when disabled."
-  value       = one(oci_bastion_bastion.this[*].id)
+  description = "OCID of the managed Bastion. `infra tunnel` opens port-forwarding sessions through it."
+  value       = oci_bastion_bastion.this.id
 }
 
 output "kubernetes_service_cidr" {

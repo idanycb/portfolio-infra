@@ -6,7 +6,6 @@ locals {
 
   subnet_cidrs = merge(
     {
-      edge          = "10.10.0.0/24"
       control_plane = "10.10.1.0/24"
       workers       = "10.10.4.0/22"
       management    = "10.10.9.0/24"
@@ -27,11 +26,9 @@ locals {
   path_mtu     = { protocol = "ICMP", stateless = false, icmp_type = 3, icmp_code = 4 }
   all_oci      = "all-services"
   internet     = "0.0.0.0/0"
-  internet_v6  = "::/0"
 
   private_subnet = { prohibit_public_ip_on_vnic = true, prohibit_internet_ingress = true }
 
-  # edge is not here: it is a root resource (oci_core_subnet.edge) because its IPv6 /64 comes from the VCN.
   subnets = merge(
     {
       control_plane = merge(local.private_subnet, {
@@ -71,13 +68,6 @@ locals {
 
   route_tables = merge(
     {
-      edge = {
-        display_name = "edge-rt"
-        route_rules = {
-          internet_v6 = { network_entity_id = "IGW", destination = local.internet_v6, destination_type = "CIDR_BLOCK", description = "IPv6 internet through the Internet Gateway." }
-          internet    = { network_entity_id = "NATGW", destination = local.internet, destination_type = "CIDR_BLOCK", description = "IPv4 internet through the NAT Gateway." }
-        }
-      }
       private = {
         display_name = "private-rt"
         route_rules = {
@@ -103,26 +93,14 @@ locals {
     management = {
       display_name  = "management-sl"
       ingress_rules = []
-      egress_rules = var.enable_bastion ? [
+      egress_rules = [
         merge(local.stateful_tcp, { description = "Bastion endpoint to the private Kubernetes API.", dst = local.subnet_cidrs.control_plane, dst_type = "CIDR_BLOCK", dst_port_min = 6443, dst_port_max = 6443 }),
-        merge(local.stateful_tcp, { description = "Bastion endpoint to SSH on the Tailscale VM.", dst = local.subnet_cidrs.edge, dst_type = "CIDR_BLOCK", dst_port_min = 22, dst_port_max = 22 }),
-      ] : []
+      ]
     }
   }
 
   network_security_groups = merge(
     {
-      edge = {
-        display_name = "edge-nsg"
-        ingress_rules = {
-          tailscale = merge(local.stateful_udp, { description = "Tailscale direct connections over IPv6.", src = local.internet_v6, src_type = "CIDR_BLOCK", dst_port_min = 41641, dst_port_max = 41641 })
-        }
-        egress_rules = {
-          internet    = { description = "IPv4 egress through the NAT Gateway and to private subnets.", protocol = "ALL", stateless = false, dst = local.internet, dst_type = "CIDR_BLOCK" }
-          internet_v6 = { description = "IPv6 egress to the internet.", protocol = "ALL", stateless = false, dst = local.internet_v6, dst_type = "CIDR_BLOCK" }
-        }
-      }
-
       control_plane = {
         display_name = "control-plane-nsg"
         ingress_rules = {
@@ -130,7 +108,6 @@ locals {
           workers_oke     = merge(local.stateful_tcp, { description = "Workers to the OKE control plane.", src = "workers", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 12250, dst_port_max = 12250 })
           pods_api        = merge(local.stateful_tcp, { description = "Pods to the Kubernetes API.", src = "pods", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 6443, dst_port_max = 6443 })
           pods_oke        = merge(local.stateful_tcp, { description = "Pods to the OKE control plane.", src = "pods", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 12250, dst_port_max = 12250 })
-          edge_api        = merge(local.stateful_tcp, { description = "Tailscale VM to the Kubernetes API.", src = "edge", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 6443, dst_port_max = 6443 })
           workers_pathmtu = merge(local.path_mtu, { description = "Path MTU discovery from workers.", src = "workers", src_type = "NETWORK_SECURITY_GROUP" })
         }
         egress_rules = {
@@ -166,7 +143,6 @@ locals {
           pods_all          = { description = "All traffic between pods.", protocol = "ALL", stateless = false, src = "pods", src_type = "NETWORK_SECURITY_GROUP" }
           workers_all       = { description = "Workers to pods on any node.", protocol = "ALL", stateless = false, src = "workers", src_type = "NETWORK_SECURITY_GROUP" }
           control_plane_all = { description = "Kubernetes API endpoint to pods, including webhooks.", protocol = "ALL", stateless = false, src = "control_plane", src_type = "NETWORK_SECURITY_GROUP" }
-          edge_tcp          = merge(local.stateful_tcp, { description = "Tailscale VM to pods; Calico decides per namespace.", src = "edge", src_type = "NETWORK_SECURITY_GROUP" })
         }
         egress_rules = {
           pods_all             = { description = "All traffic between pods.", protocol = "ALL", stateless = false, dst = "pods", dst_type = "NETWORK_SECURITY_GROUP" }
@@ -216,41 +192,12 @@ module "network" {
             network_security_groups = local.network_security_groups
 
             vcn_specific_gateways = {
-              internet_gateways = { IGW = { enabled = true, display_name = "${local.prefix}-igw" } }
-              nat_gateways      = { NATGW = { block_traffic = false, display_name = "${local.prefix}-natgw" } }
-              service_gateways  = { SGW = { services = local.all_oci, display_name = "${local.prefix}-sgw" } }
+              nat_gateways     = { NATGW = { block_traffic = false, display_name = "${local.prefix}-natgw" } }
+              service_gateways = { SGW = { services = local.all_oci, display_name = "${local.prefix}-sgw" } }
             }
           }
         }
       }
     }
   }
-}
-
-# Read after the module's changes: when IPv6 is first enabled on an existing VCN, the module output still holds the
-# empty pre-update list at plan time, while this read waits for apply and returns the /56 OCI allocated.
-data "oci_core_vcn" "this" {
-  vcn_id     = module.network.provisioned_vcn_ids[local.prefix].id
-  depends_on = [module.network]
-}
-
-moved {
-  from = module.network.oci_core_subnet.these["edge"]
-  to   = oci_core_subnet.edge
-}
-
-# The module takes subnet ipv6cidr_blocks only as static input, but the VCN's /56 is allocated by OCI at apply.
-# Passing it back into the module would be a cycle, so edge lives here and reuses the module's route table and empty security list.
-resource "oci_core_subnet" "edge" {
-  compartment_id             = local.compartment_ids.network
-  vcn_id                     = module.network.provisioned_vcn_ids[local.prefix].id
-  display_name               = "edge-subnet"
-  dns_label                  = "edge"
-  cidr_block                 = local.subnet_cidrs.edge
-  ipv6cidr_blocks            = [cidrsubnet(data.oci_core_vcn.this.ipv6cidr_blocks[0], 8, 0)]
-  prohibit_public_ip_on_vnic = false
-  prohibit_internet_ingress  = false
-  route_table_id             = module.network.provisioned_route_table_ids["edge"].id
-  security_list_ids          = [module.network.provisioned_security_list_ids["empty"].id]
-  freeform_tags              = local.tags
 }

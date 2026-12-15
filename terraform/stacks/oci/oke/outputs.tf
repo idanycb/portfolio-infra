@@ -9,6 +9,6 @@ output "kubernetes_version" {
 }
 
 output "private_endpoint" {
-  description = "Private Kubernetes API endpoint as ip:6443, reachable over Tailscale."
+  description = "Private Kubernetes API endpoint as ip:6443, reachable through an `infra tunnel` Bastion session."
   value       = oci_containerengine_cluster.this.endpoints[0].private_endpoint
 }

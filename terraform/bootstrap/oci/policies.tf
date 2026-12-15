@@ -24,9 +24,6 @@ locals {
   ]
 
   group_only_grants = [
-    # The management router's IPv6 address (assign_ipv6ip) is created in the VNIC's compartment,
-    # and IPV6_CREATE comes only with manage. Laptop only: CI never creates the router.
-    { permission = "manage ipv6s", scope = "compartment app" },
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.local_bucket] },
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.local_bucket] },
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.ci_runs_bucket] },
