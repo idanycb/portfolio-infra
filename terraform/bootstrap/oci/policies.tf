@@ -9,6 +9,10 @@ locals {
 
     { permission = "manage virtual-network-family", scope = "compartment network" },
     { permission = "manage bastion-family", scope = "compartment network" },
+    # CreateBastion also checks these in the Bastion's compartment (Bastion IAM policy reference).
+    { permission = "read instance-family", scope = "compartment network" },
+    { permission = "read instance-agent-plugins", scope = "compartment network" },
+    { permission = "inspect work-requests", scope = "compartment network" },
 
     { permission = "manage instance-family", scope = "compartment app" },
     { permission = "manage volume-family", scope = "compartment app" },
