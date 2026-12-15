@@ -6,20 +6,21 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/oci.sh"
 auth_oci() {
   require_cmd oci
 
-  case "$OCI_AUTH" in
+  case "$OCI_CLI_AUTH" in
     api_key)
       oci_profile_exists || die "Profile [$OCI_PROFILE] not found in $OCI_CONFIG_FILE."
       ok "Profile [$OCI_PROFILE] uses an API key."
       return 0
       ;;
     security_token) ;;
-    *) die "Unsupported OCI auth '$OCI_AUTH' (use security_token or api_key)." ;;
+    *) die "Unsupported OCI auth '$OCI_CLI_AUTH' (use security_token or api_key)." ;;
   esac
 
   local region="${OCI_REGION:-}"
   if oci_profile_exists; then
     region="${region:-$(oci_config_get region)}"
-    if oci_cli session validate >/dev/null 2>&1; then
+    # Prevent a hidden reauthentication prompt on expired tokens.
+    if oci_cli session validate </dev/null >/dev/null 2>&1; then
       ok "Session for [$OCI_PROFILE] is valid."
       return 0
     fi

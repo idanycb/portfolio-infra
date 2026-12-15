@@ -75,7 +75,10 @@ endif
 shell_quote = '$(subst ','"'"',$(1))'
 
 export CLOUD STACK_DIR STATE_BUCKET STATE_KEY RUNS_BUCKET
-export ORM_STACK_NAME ORM_TF_VERSION PROFILE OCI_AUTH REGION APPROVE
+export ORM_STACK_NAME ORM_TF_VERSION PROFILE REGION APPROVE
+# OCI_AUTH is also read by Terraform, which rejects the CLI spelling (api_key).
+unexport OCI_AUTH
+export OCI_CLI_AUTH := $(OCI_AUTH)
 
 .PHONY: help stacks bootstrap fmt validate init plan apply output tf setup-ci rotate-secret _auth
 

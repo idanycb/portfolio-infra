@@ -1,6 +1,6 @@
 OCI_PROFILE="${PROFILE:?Missing OCI profile}"
 OCI_REGION="${REGION:-}"
-: "${OCI_AUTH:?Missing OCI authentication method}"
+: "${OCI_CLI_AUTH:?Missing OCI authentication method}"
 OCI_CONFIG_FILE="${OCI_CLI_CONFIG_FILE:-$HOME/.oci/config}"
 
 oci_config_get() {
@@ -25,7 +25,7 @@ oci_profile_exists() {
 }
 
 oci_cli() {
-  oci --config-file "$OCI_CONFIG_FILE" --profile "$OCI_PROFILE" --auth "$OCI_AUTH" \
+  oci --config-file "$OCI_CONFIG_FILE" --profile "$OCI_PROFILE" --auth "$OCI_CLI_AUTH" \
     ${OCI_REGION:+--region "$OCI_REGION"} "$@"
 }
 

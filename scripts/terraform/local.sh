@@ -77,6 +77,7 @@ grep -qsE '^[[:space:]]*backend[[:space:]]+"oci"' "$STACK_DIR"/*.tf ||
 
 export TF_VAR_oci_profile="$OCI_PROFILE"
 export TF_VAR_region="$OCI_REGION"
+export TF_VAR_tenancy_ocid="$OCI_TENANCY"
 export TF_IN_AUTOMATION=1
 
 backend_init() {
@@ -91,7 +92,7 @@ backend_init() {
     "region=$OCI_REGION"
     "config_file_profile=$OCI_PROFILE"
   )
-  [[ "$OCI_AUTH" == security_token ]] && config+=("auth=SecurityToken")
+  [[ "$OCI_CLI_AUTH" == security_token ]] && config+=("auth=SecurityToken")
 
   log "Initialising $STACK_DIR (state: $STATE_BUCKET/$STATE_KEY)"
   if ! out="$(tf init -input=false -reconfigure "${config[@]/#/-backend-config=}" 2>&1)"; then
@@ -103,7 +104,7 @@ backend_init() {
 plan_metadata() {
   local digest
   digest="$(sha256sum < "$STACK_DIR/$PLAN_FILE")" || die "Cannot checksum saved plan."
-  jq -cn --arg tenancy "$OCI_TENANCY" --arg profile "$OCI_PROFILE" --arg auth "$OCI_AUTH" \
+  jq -cn --arg tenancy "$OCI_TENANCY" --arg profile "$OCI_PROFILE" --arg auth "$OCI_CLI_AUTH" \
     --arg region "$OCI_REGION" --arg bucket "$STATE_BUCKET" --arg namespace "$STATE_NAMESPACE" \
     --arg key "$STATE_KEY" --arg sha256 "${digest%% *}" \
     '{$tenancy, $profile, $auth, $region, $bucket, $namespace, $key, $sha256}'
