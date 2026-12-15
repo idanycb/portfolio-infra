@@ -1,0 +1,5 @@
+{
+  "enable_data_subnet": false,
+  "enable_bastion": false,
+  "bastion_client_cidrs": []
+}

@@ -91,7 +91,9 @@ variable "freeform_tags" {
   description = "Freeform tags applied to everything this stack creates."
   type        = map(string)
   default = {
-    "ManagedBy" = "terraform-bootstrap"
-    "Project"   = "portfolio"
+    "project"     = "portfolio"
+    "environment" = "shared"
+    "managed-by"  = "terraform"
+    "stack"       = "bootstrap"
   }
 }
