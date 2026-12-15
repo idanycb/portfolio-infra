@@ -52,7 +52,9 @@ data "oci_containerengine_cluster_option" "this" {
   should_list_all_patch_versions = true
 }
 
+# Scoped to app: without a compartment OKE checks tenancy-level rights the runner doesn't have.
 data "oci_containerengine_node_pool_option" "this" {
+  compartment_id                 = local.network.compartment_ids.app
   node_pool_option_id            = "all"
   node_pool_k8s_version          = var.kubernetes_version
   should_list_all_patch_versions = true
