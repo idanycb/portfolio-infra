@@ -45,9 +45,6 @@ func init() {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == tailscaleChildArg {
-		exit(exchangeMain(os.Args[2:]))
-	}
 	exit(dispatch(os.Args[1:]))
 }
 

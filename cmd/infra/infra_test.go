@@ -19,7 +19,7 @@ esac
 `
 
 const fakeTerraform = `#!/bin/sh
-echo "terraform $* TS=${TAILSCALE_API_KEY:-}" >> "$CALLS"
+echo "terraform $*" >> "$CALLS"
 for a in "$@"; do
   case "$a" in -out=*) echo "plan-$PLAN_VERSION" > "${1#-chdir=}/${a#-out=}" ;; esac
 done
@@ -48,7 +48,6 @@ func repo(t *testing.T) (calls string) {
 	t.Setenv("OCI_CLI_CONFIG_FILE", filepath.Join(root, "oci-config"))
 	t.Setenv("PLAN_VERSION", "1")
 	t.Setenv("CI", "")
-	t.Setenv("TAILSCALE_API_KEY", "")
 	return calls
 }
 

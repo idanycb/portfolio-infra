@@ -9,20 +9,6 @@ import (
 func cmdArgv(argv []string) *exec.Cmd { return exec.Command(argv[0], argv[1:]...) }
 func runArgv(argv []string) error     { return runAttached(cmdArgv(argv)) }
 
-// withTailscale gives the management stack's Terraform a one-hour Tailscale
-// access token and, for a plan, a fresh single-use auth key for the router.
-func (l *localStack) withTailscale(mintKey bool) error {
-	if l.s.Key() != "management/oci" {
-		return nil
-	}
-	extra, err := tailscaleEnv(mintKey)
-	if err != nil {
-		return err
-	}
-	l.env = append(withoutTailscaleCreds(l.env), extra...)
-	return nil
-}
-
 func cmdInit(o opts) error {
 	s, err := o.onlyStack()
 	if err != nil {
@@ -55,9 +41,6 @@ func cmdPlan(o opts) error {
 	if err != nil {
 		return err
 	}
-	if err := l.withTailscale(true); err != nil {
-		return err
-	}
 	return l.plan()
 }
 
@@ -75,9 +58,6 @@ func cmdApply(o opts) error {
 	}
 	l, err := openLocal(o, s)
 	if err != nil {
-		return err
-	}
-	if err := l.withTailscale(false); err != nil {
 		return err
 	}
 	return l.apply(o.yes)

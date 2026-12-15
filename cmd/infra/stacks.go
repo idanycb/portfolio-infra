@@ -20,7 +20,7 @@ const (
 // localOnlyStacks are applied from the laptop only: they hold or create the
 // credentials CI depends on. Their state lives in a bucket CI cannot read, and
 // CI never plans them (the workflow reads this list via local-only-stacks).
-var localOnlyStacks = []string{"cloudflare", "management"}
+var localOnlyStacks = []string{"cloudflare"}
 
 // Stack is one Terraform root module: terraform/bootstrap/<cloud> or terraform/stacks/<cloud>/<name>.
 type Stack struct {
