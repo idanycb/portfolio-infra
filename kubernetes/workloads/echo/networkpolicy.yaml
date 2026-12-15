@@ -1,4 +1,5 @@
-# Ingress only from the gateway proxies and from the edge subnet (the Tailscale VM, 10.10.0.0/24); no egress at all.
+# Ingress only from the gateway proxies; no egress at all.
+# `kubectl port-forward` reaches the pod through the kubelet, so it needs no rule here.
 # Any other pod, including one in a namespace without policy, is dropped by Calico.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -16,7 +17,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-gateway-and-edge
+  name: allow-gateway
   namespace: echo
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
@@ -34,8 +35,6 @@ spec:
           podSelector:
             matchLabels:
               infra.danycb.com/role: edge-gateway
-        - ipBlock:
-            cidr: 10.10.0.0/24
       ports:
         - protocol: TCP
           port: 8080
