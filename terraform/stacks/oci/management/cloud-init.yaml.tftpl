@@ -1,0 +1,20 @@
+#cloud-config
+# The VM is immutable: any change here replaces the instance.
+write_files:
+  - path: /etc/sysctl.d/99-tailscale.conf
+    permissions: "0644"
+    content: |
+      net.ipv4.ip_forward = 1
+  - path: /root/tailscale-authkey
+    permissions: "0600"
+    content: ${jsonencode(auth_key)}
+runcmd:
+  # The stock OCI Ubuntu image ships host iptables REJECT rules. The NSG is the firewall here.
+  - [sh, -c, "iptables -F INPUT; iptables -F FORWARD; ip6tables -F INPUT; ip6tables -F FORWARD; apt-get purge -y iptables-persistent netfilter-persistent || true"]
+  - [sysctl, --system]
+  - [sh, -c, "curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg"]
+  - [sh, -c, "curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list"]
+  - [apt-get, update]
+  - [apt-get, install, -y, tailscale]
+  - [tailscale, up, "--auth-key=file:/root/tailscale-authkey", "--hostname=${hostname}", "--advertise-routes=${advertise_routes}", "--advertise-tags=${tag}", "--ssh"]
+  - [rm, -f, /root/tailscale-authkey]
