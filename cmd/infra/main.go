@@ -1,0 +1,162 @@
+// Command infra is the operator CLI for this repository: Terraform stacks,
+// CI credentials and the cluster. Run it from the repository root:
+//
+//	go run ./cmd/infra help
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+type command struct {
+	name, args, help string
+	run              func(o opts) error
+}
+
+var commands []command
+
+func init() {
+	commands = []command{
+		{"stacks", "", "List the stacks (name/cloud)", cmdStacks},
+		{"local-only-stacks", "", "List the stacks CI must never plan or apply", cmdLocalOnlyStacks},
+		{"auth", "[-p PROFILE] [-r REGION]", "Check or refresh the OCI session, signing in if needed", cmdAuth},
+		{"fmt", "STACK", "Format the stack's Terraform files", cmdFmt},
+		{"validate", "STACK", "Check formatting and validate the stack (no cloud access)", cmdValidate},
+		{"init", "STACK", "Initialise a local stack against its remote state", cmdInit},
+		{"plan", "STACK", "Plan the stack (Resource Manager stacks are uploaded first) and save the plan", cmdPlan},
+		{"apply", "STACK [-y]", "Apply the saved plan if still current (asks first unless -y)", cmdApply},
+		{"output", "STACK", "Show the stack's public outputs", cmdOutput},
+		{"tf", "STACK ARGS...", "Run any terraform command on a local stack, e.g. tf network state list", cmdTF},
+		{"bootstrap", "[-y]", "Validate, plan and apply the bootstrap stack, then set up CI and rotate its credentials", cmdBootstrap},
+		{"setup-ci", "[-y]", "Create or verify the GitHub environment and sync the OCI variables", cmdSetupCI},
+		{"rotate-secret", "[-y]", "Create or rotate the OCI credentials CI signs in with", cmdRotateSecret},
+		{"cloudflare-ci-token", "[-y]", "Create or rotate the CI Cloudflare token with cf and store it in GitHub", cmdCloudflareCIToken},
+		{"cluster-bootstrap", "", "Over Tailscale: trust the cluster keys in Infisical, install Argo CD, apply the root app (needs INFISICAL_IDENTITY_ID)", cmdClusterBootstrap},
+		{"infisical-keys", "", "Make ESO's Infisical identity trust the cluster's current service-account signing keys", cmdInfisicalKeys},
+		{"infisical-jwt-check", "", "Prove ESO's keyless Infisical login end to end: keys, token claims, login, refusals", cmdInfisicalJWTCheck},
+		{"smoke", "", "Milestone 1 checks against the live cluster, tunnel and exposure test (needs CLOUDFLARE_API_TOKEN, INFISICAL_IDENTITY_ID)", cmdSmoke},
+		{"k8s-validate", "", "Render kubernetes/ offline, then kubeconform, yamllint and policy checks (no cluster)", cmdK8sValidate},
+	}
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == tailscaleChildArg {
+		exit(exchangeMain(os.Args[2:]))
+	}
+	exit(dispatch(os.Args[1:]))
+}
+
+func exit(err error) {
+	var code exitCode
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		os.Exit(0)
+	case errors.As(err, &code):
+		os.Exit(int(code))
+	case errors.As(err, &exitErr) && exitErr.ExitCode() > 0:
+		errorf("%v", err)
+		os.Exit(exitErr.ExitCode())
+	default:
+		errorf("%v", err)
+		os.Exit(1)
+	}
+}
+
+// exitCode ends the process with a status and no further message.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
+
+func dispatch(args []string) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		usage()
+		return nil
+	}
+	for _, c := range commands {
+		if c.name == args[0] {
+			o, err := parseOpts(c.name, args[1:])
+			if err != nil {
+				return err
+			}
+			return c.run(o)
+		}
+	}
+	usage()
+	return fmt.Errorf("unknown command %q", args[0])
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, "Usage: go run ./cmd/infra <command> [flags]\n\n")
+	for _, c := range commands {
+		fmt.Fprintf(os.Stderr, "  %s%-20s%s %-26s %s\n", cCyan, c.name, cReset, c.args, c.help)
+	}
+	fmt.Fprint(os.Stderr, "\nFlags, anywhere after the command:\n"+
+		"  -c CLOUD    cloud of the stack (default oci)\n"+
+		"  -p PROFILE  OCI profile (default TERRAFORM; DEFAULT for Resource Manager stacks)\n"+
+		"  -r REGION   OCI region (default: the profile's region)\n"+
+		"  -y          approve without asking\n")
+}
+
+// opts holds the flags every command shares and its positional arguments.
+type opts struct {
+	cloud, profile, region string
+	yes                    bool
+	args                   []string
+}
+
+// parseOpts accepts flags before and after positional arguments. For tf,
+// everything after the stack name goes to terraform untouched.
+func parseOpts(name string, args []string) (opts, error) {
+	o := opts{cloud: "oci"}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.StringVar(&o.cloud, "c", o.cloud, "cloud")
+	fs.StringVar(&o.profile, "p", "", "OCI profile")
+	fs.StringVar(&o.region, "r", "", "OCI region")
+	fs.BoolVar(&o.yes, "y", false, "approve without asking")
+	fs.Usage = usage
+	for {
+		if err := fs.Parse(args); err != nil {
+			return o, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return o, nil
+		}
+		o.args = append(o.args, args[0])
+		args = args[1:]
+		if name == "tf" {
+			o.args = append(o.args, args...)
+			return o, nil
+		}
+	}
+}
+
+// stackArg resolves the single STACK argument.
+func (o opts) stack() (Stack, error) {
+	if len(o.args) == 0 {
+		return Stack{}, fmt.Errorf("name a stack. Available: %s", strings.Join(stackKeys(), " "))
+	}
+	return findStack(o.cloud, o.args[0])
+}
+
+func (o opts) onlyStack() (Stack, error) {
+	if len(o.args) > 1 {
+		return Stack{}, fmt.Errorf("unexpected arguments: %s", strings.Join(o.args[1:], " "))
+	}
+	return o.stack()
+}
+
+func noArgs(o opts) error {
+	if len(o.args) > 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(o.args, " "))
+	}
+	return nil
+}
+
+func inCI() bool { return os.Getenv("CI") == "true" }

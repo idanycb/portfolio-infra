@@ -22,3 +22,5 @@ bootstrap/cloud-init.yaml
 # Temp files
 .cache/
 schemas/
+# go build ./cmd/infra output
+/infra
