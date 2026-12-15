@@ -80,11 +80,11 @@ export ORM_STACK_NAME ORM_TF_VERSION PROFILE REGION APPROVE
 unexport OCI_AUTH
 export OCI_CLI_AUTH := $(OCI_AUTH)
 
-.PHONY: help stacks bootstrap fmt validate init plan apply output tf setup-ci rotate-secret _auth
+.PHONY: help stacks bootstrap fmt validate init plan apply output tf setup-ci rotate-secret _auth cluster-bootstrap smoke k8s-validate
 
 help: ## Show this help
 	@printf 'Usage: make <target> [c=CLOUD] [s=STACK] [p=PROFILE] [r=REGION] [y=1] [a=ARGS]\n\n'
-	@awk 'BEGIN { FS = ":.*## " } /^[a-z][a-z-]*:.*## / { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 }' $(call shell_quote,$(firstword $(MAKEFILE_LIST)))
+	@awk 'BEGIN { FS = ":.*## " } /^[a-z][a-z0-9-]*:.*## / { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 }' $(call shell_quote,$(firstword $(MAKEFILE_LIST)))
 	@printf '\nCurrent: s=%s c=%s p=%s runner=%s auth=%s\n' $(call shell_quote,$(STACK)) $(call shell_quote,$(CLOUD)) $(call shell_quote,$(PROFILE)) $(call shell_quote,$(RUNNER)) $(call shell_quote,$(OCI_AUTH))
 
 stacks: ## List available stacks (s/c)
@@ -134,3 +134,17 @@ setup-ci: _auth ## Create or verify the GitHub environment and sync OCI variable
 
 rotate-secret: _auth $(filter setup-ci,$(MAKECMDGOALS)) ## Create or rotate OCI credentials after setup-ci (y=1 skips confirmation)
 	@bash $(SCRIPTS)/rotate-secret.sh $@
+
+# The cluster targets always use the local Terraform stacks (profile p, default TERRAFORM), whatever s/c say.
+CLUSTER_PROFILE := $(or $(p),TERRAFORM)
+CLUSTER_SCRIPTS := scripts/cluster
+export CLUSTER_PROFILE
+
+cluster-bootstrap: ## Over Tailscale: install Argo CD, seed secret zero, apply the root app (needs INFISICAL_IDENTITY_ID)
+	@bash $(CLUSTER_SCRIPTS)/bootstrap.sh
+
+smoke: ## Milestone 1 checks against the live cluster, tunnel and exposure test (needs CLOUDFLARE_API_TOKEN)
+	@bash $(CLUSTER_SCRIPTS)/smoke.sh
+
+k8s-validate: ## Render kubernetes/ offline, then kubeconform, yamllint and policy checks (no cluster)
+	@bash $(CLUSTER_SCRIPTS)/validate.sh

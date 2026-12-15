@@ -1,0 +1,46 @@
+# Argo CD manages itself. The chart pin below is the one `make cluster-bootstrap` installs first.
+# prune stays off: pruning Argo CD's own resources is the one sync that can cut the branch it sits on.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: default
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-cd
+      targetRevision: 10.20.12
+      helm:
+        releaseName: argocd
+        valueFiles:
+          - $values/kubernetes/platform/argocd/values.yaml
+    - repoURL: https://github.com/idanycb/portfolio-infra
+      targetRevision: main
+      ref: values
+    - repoURL: https://github.com/idanycb/portfolio-infra
+      targetRevision: main
+      path: kubernetes/platform/argocd/manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
+    retry:
+      limit: 5
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 3m

@@ -1,0 +1,30 @@
+# Calico enforces NetworkPolicy next to the OCI VCN-Native CNI (policy-only). It runs in kube-system,
+# which OKE owns and which stays privileged: documented PSA exception, no default-deny there.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: calico
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/idanycb/portfolio-infra
+    targetRevision: main
+    path: kubernetes/platform/calico
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 3m

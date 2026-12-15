@@ -1,0 +1,34 @@
+# Shared by `make cluster-bootstrap` (helm install) and the self-managing Argo CD Application.
+global:
+  # The UI is never exposed; admin access is `kubectl port-forward` over Tailscale.
+  domain: argocd.invalid
+  # Policies live in manifests/networkpolicy.yaml, so every namespace reads the same way.
+  networkPolicy:
+    create: false
+
+crds:
+  install: true
+  keep: true
+
+configs:
+  cm:
+    exec.enabled: false
+
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
+
+# Not used; replicas 0 keeps the pod budget (the chart has no enabled flag).
+applicationSet:
+  replicas: 0
+
+server:
+  replicas: 1
+
+repoServer:
+  replicas: 1
+
+controller:
+  replicas: 1

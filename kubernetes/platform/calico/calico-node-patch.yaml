@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: calico-node
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: calico-node
+          env:
+            - name: FELIX_TYPHAK8SSERVICENAME
+              $patch: delete
+            - name: FELIX_INTERFACEPREFIX
+              value: oci
+            - name: NO_DEFAULT_POOLS
+              value: "true"
+            - name: FELIX_CHAININSERTMODE
+              value: Append
+            - name: FELIX_IPTABLESMANGLEALLOWACTION
+              value: Return
+            # Oracle sets NFT on Oracle Linux 8 nodes; Ubuntu and Oracle Linux 9 also use the nft backend.
+            - name: FELIX_IPTABLESBACKEND
+              value: NFT
+          volumeMounts:
+            - mountPath: /host/etc/cni/net.d
+              $patch: delete
+            - mountPath: /var/log/calico/cni
+              $patch: delete
+      volumes:
+        - name: cni-bin-dir
+          $patch: delete
+        - name: cni-net-dir
+          $patch: delete
+        - name: cni-log-dir
+          $patch: delete

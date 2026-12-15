@@ -1,0 +1,11 @@
+# The validating webhook and its cert-controller are off: two fewer pods, and no API-server-to-pod
+# path to open. Invalid stores and secrets surface in their status instead of at admission.
+webhook:
+  create: false
+
+certController:
+  create: false
+
+crds:
+  conversion:
+    enabled: false

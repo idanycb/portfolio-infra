@@ -1,0 +1,4 @@
+# The topology injector is a mutating webhook on pods/binding. Single-zone routing does not need it, and
+# it would need an API-server-to-pod path. Everything else stays at the chart defaults.
+topologyInjector:
+  enabled: false
