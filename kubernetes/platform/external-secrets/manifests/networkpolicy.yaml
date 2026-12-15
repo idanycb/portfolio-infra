@@ -64,7 +64,13 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  podSelector: {}
+  # Not the JWT refresher: it only needs the API server, and its token must not leave the cluster.
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: NotIn
+        values:
+          - infisical-jwt-refresher
   policyTypes:
     - Egress
   egress:

@@ -1,0 +1,127 @@
+# Keeps a 10-minute service-account token (audience infisical) in the infisical-auth Secret, where ESO's
+# Infisical JWT Auth reads it. The kubelet mints and renews the token; this pod only copies it.
+# Infisical trusts tokens for this service account only (infra infisical-keys), so no Infisical
+# credential exists anywhere. The identity ID in the same Secret comes from infra cluster-bootstrap.
+# Network: only DNS and the API server (allow-https-egress in external-secrets/manifests excludes this pod).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: infisical-jwt-refresher
+  namespace: external-secrets
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: infisical-jwt-refresher
+  namespace: external-secrets
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["infisical-auth"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: infisical-jwt-refresher
+  namespace: external-secrets
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: infisical-jwt-refresher
+subjects:
+  - kind: ServiceAccount
+    name: infisical-jwt-refresher
+    namespace: external-secrets
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: infisical-jwt-refresher
+  namespace: external-secrets
+  labels:
+    app.kubernetes.io/name: infisical-jwt-refresher
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: infisical-jwt-refresher
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: infisical-jwt-refresher
+    spec:
+      serviceAccountName: infisical-jwt-refresher
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: refresher
+          image: docker.io/curlimages/curl:8.24.0
+          command:
+            - sh
+            - -c
+            - |
+              set -u
+              api=https://kubernetes.default.svc/api/v1/namespaces/external-secrets/secrets/infisical-auth
+              kube=/var/run/secrets/kube-api
+              last=
+              while :; do
+                jwt=$(cat /var/run/secrets/infisical/token)
+                if [ "$jwt" != "$last" ]; then
+                  if printf '{"stringData":{"jwt":"%s"}}' "$jwt" | curl -sS --fail --max-time 10 \
+                      --cacert "$kube/ca.crt" -H "Authorization: Bearer $(cat "$kube/token")" \
+                      -H 'Content-Type: application/merge-patch+json' -X PATCH --data-binary @- -o /dev/null "$api"; then
+                    last=$jwt
+                    echo "token copied"
+                  else
+                    echo "copy failed; retrying in 30s" >&2
+                  fi
+                fi
+                sleep 30
+              done
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: infisical-token
+              mountPath: /var/run/secrets/infisical
+              readOnly: true
+            - name: kube-api
+              mountPath: /var/run/secrets/kube-api
+              readOnly: true
+      volumes:
+        # The token Infisical checks: audience infisical, 10 minutes, renewed by the kubelet at 80%.
+        - name: infisical-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: infisical
+                  expirationSeconds: 600
+                  path: token
+        # A separate token for the Kubernetes API, used only to patch the Secret.
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
