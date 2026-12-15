@@ -37,6 +37,27 @@ variable "terraform_local_email" {
   }
 }
 
+variable "budget_alert_email" {
+  description = "Email that receives the budget alert when spend in the tenancy reaches budget_alert_usd. Set it in terraform.tfvars.json, which git ignores."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.budget_alert_email))
+    error_message = "budget_alert_email must be an email address."
+  }
+}
+
+variable "budget_alert_usd" {
+  description = "Actual monthly spend, in the tenancy's currency, that triggers the budget alert."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.budget_alert_usd > 0
+    error_message = "budget_alert_usd must be greater than 0."
+  }
+}
+
 variable "github_repository_id" {
   description = "Numeric ID of the GitHub repository allowed to run CI (gh api repos/OWNER/REPO --jq .id). It survives renames, unlike the name."
   type        = string

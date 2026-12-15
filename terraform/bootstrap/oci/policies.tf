@@ -7,11 +7,16 @@ locals {
     { permission = "inspect compartments", scope = "compartment ${var.parent_compartment_name}" },
 
     { permission = "manage virtual-network-family", scope = "compartment network" },
-    { permission = "manage network-load-balancers", scope = "compartment network" },
     { permission = "manage bastion-family", scope = "compartment network" },
 
     { permission = "manage instance-family", scope = "compartment app" },
     { permission = "manage volume-family", scope = "compartment app" },
+
+    # OKE cluster and node pool in app, on the VCN in network.
+    { permission = "manage cluster-family", scope = "compartment app" },
+    { permission = "use vnics", scope = "compartment app" },
+    { permission = "use private-ips", scope = "compartment app" },
+    { permission = "use network-security-groups", scope = "compartment app" },
 
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.state_bucket] },
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.state_bucket] },
@@ -41,6 +46,14 @@ locals {
     "Allow any-user to ${g.permission} in ${g.scope} where all { ${join(", ", concat(local.ci_principal_conditions, try(g.conditions, [])))} }"
   ]
 
+  # VCN-Native pod networking acts as the cluster itself. Its cluster OCID doesn't exist yet when this
+  # stack runs, so the grants are scoped by compartment and principal type instead of request.principal.id.
+  oke_cluster_statements = [
+    "Allow any-user to manage instances in compartment app where all { request.principal.type = 'cluster' }",
+    "Allow any-user to use private-ips in compartment network where all { request.principal.type = 'cluster' }",
+    "Allow any-user to use network-security-groups in compartment network where all { request.principal.type = 'cluster' }",
+  ]
+
   objectstorage_statements = [
     "Allow service objectstorage-${var.region} to manage object-family in compartment terraform",
   ]
@@ -68,6 +81,13 @@ module "policies" {
         description    = "Same access for GitHub Actions runs of repository ${var.github_repository_id}, environment ${var.github_environment}, on ${local.github_ref}, plus writing run logs."
         compartment_id = local.compartment_keys.parent
         statements     = local.ci_statements
+        freeform_tags  = var.freeform_tags
+      }
+      "OKE-CLUSTER-POLICY" = {
+        name           = "oke-cluster-policy"
+        description    = "Lets the OKE cluster in app manage its nodes and pod VNICs on the VCN in network."
+        compartment_id = local.compartment_keys.parent
+        statements     = local.oke_cluster_statements
         freeform_tags  = var.freeform_tags
       }
       "OBJECTSTORAGE-LIFECYCLE-POLICY" = {
