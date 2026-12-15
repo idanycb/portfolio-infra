@@ -10,6 +10,9 @@ resource "oci_limits_quota" "always_free" {
     "set compute-core quota standard-a1-core-count to 4 in compartment ${var.parent_compartment_name}",
     "set compute-memory quota standard-a1-memory-count to 24 in compartment ${var.parent_compartment_name}",
     "set compute-core quota standard-e2-micro-core-count to 2 in compartment ${var.parent_compartment_name}",
+    # The paid management router: one burstable E4 OCPU with 1 GB, and nothing bigger.
+    "set compute-core quota standard-e4-core-count to 1 in compartment ${var.parent_compartment_name}",
+    "set compute-memory quota standard-e4-memory-count to 1 in compartment ${var.parent_compartment_name}",
     "set block-storage quota total-storage-gb to 200 in compartment ${var.parent_compartment_name}",
     "zero load-balancer quota /lb-*/ in compartment ${var.parent_compartment_name}",
   ]

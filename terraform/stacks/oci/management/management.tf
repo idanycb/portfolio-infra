@@ -1,7 +1,9 @@
 locals {
   router   = jsondecode(file("${path.module}/router.json"))
   hostname = local.router.hostname
-  shape    = "VM.Standard.E2.1.Micro"
+  # E2.1.Micro is not offered in us-chicago-1. The cheapest shape that is: one E4 OCPU,
+  # burstable at a 12.5% baseline (billed at the baseline), with the 1 GB minimum.
+  shape = "VM.Standard.E4.Flex"
 
   network        = data.terraform_remote_state.network.outputs
   compartment_id = local.network.compartment_ids.app
@@ -35,6 +37,12 @@ resource "oci_core_instance" "router" {
   availability_domain = data.oci_identity_availability_domains.this.availability_domains[var.availability_domain_number - 1].name
   display_name        = local.hostname
   shape               = local.shape
+
+  shape_config {
+    ocpus                     = 1
+    memory_in_gbs             = 1
+    baseline_ocpu_utilization = "BASELINE_1_8"
+  }
 
   create_vnic_details {
     subnet_id              = local.network.subnet_ids.edge

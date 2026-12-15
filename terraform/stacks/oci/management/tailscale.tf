@@ -33,4 +33,7 @@ locals {
 # Replaces the whole tailnet policy file. Anything not written here is gone after apply.
 resource "tailscale_acl" "this" {
   acl = jsonencode(local.policy)
+  # The tagOwners entry added by hand before the first apply makes the policy non-default,
+  # and the provider refuses to replace a non-default policy without this.
+  overwrite_existing_content = true
 }

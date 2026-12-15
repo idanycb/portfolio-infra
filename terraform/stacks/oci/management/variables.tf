@@ -29,7 +29,7 @@ variable "admin_logins" {
 }
 
 variable "availability_domain_number" {
-  description = "1-based index of the availability domain for the VM. Always Free VM.Standard.E2.1.Micro capacity exists only in some ADs of the home region."
+  description = "1-based index of the availability domain for the VM. Any AD offering VM.Standard.E4.Flex works."
   type        = number
   default     = 1
 

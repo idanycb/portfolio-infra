@@ -1,5 +1,8 @@
 #cloud-config
 # The VM is immutable: any change here replaces the instance.
+# The Minimal image may lack curl, which fetches the Tailscale repository key below.
+package_update: true
+packages: [curl, ca-certificates]
 write_files:
   - path: /etc/sysctl.d/99-tailscale.conf
     permissions: "0644"

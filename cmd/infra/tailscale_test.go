@@ -117,3 +117,14 @@ func TestStripsLongLivedCredentials(t *testing.T) {
 		t.Errorf("env = %v", env)
 	}
 }
+
+func TestStoringTheClientIsOptIn(t *testing.T) {
+	for answer, want := range map[string]bool{
+		"": false, "n": false, "no": false, "yep": false, " ": false,
+		"y": true, "Y": true, "yes": true, " YES ": true,
+	} {
+		if got := isYes([]byte(answer)); got != want {
+			t.Errorf("isYes(%q) = %v, want %v", answer, got, want)
+		}
+	}
+}

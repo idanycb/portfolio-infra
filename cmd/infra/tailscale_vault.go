@@ -51,11 +51,13 @@ func exchangeMain(args []string) error {
 	}
 	defer plain.destroy()
 
+	// Without a vault file the client is asked for on every run and kept only in
+	// this process. That suits a client created for one change and revoked after.
 	_, statErr := os.Stat(*vault)
-	enrolling := errors.Is(statErr, os.ErrNotExist)
+	prompted := errors.Is(statErr, os.ErrNotExist)
 	switch {
-	case enrolling:
-		fmt.Fprintf(tty, "No Tailscale OAuth client stored at %s yet.\n", *vault)
+	case prompted:
+		fmt.Fprintf(tty, "Paste a Tailscale OAuth client (scopes auth_keys and policy_file, tag %s).\n", *tags)
 		if err := promptClient(tty, plain); err != nil {
 			return err
 		}
@@ -77,11 +79,22 @@ func exchangeMain(args []string) error {
 
 	token, err := exchange(apiBase(), plain.bytes(), scopes, *tags)
 	if err != nil {
+		if !prompted {
+			return fmt.Errorf("%w (if this client was revoked, delete %s and paste a new one)", err, *vault)
+		}
 		return err
 	}
-	if enrolling {
-		if err := enroll(tty, *vault, plain); err != nil {
+	if prompted {
+		store, err := askYes(tty, fmt.Sprintf("Store this client encrypted at %s so later runs need only a passphrase? [y/N]: ", *vault))
+		if err != nil {
 			return err
+		}
+		if store {
+			if err := enroll(tty, *vault, plain); err != nil {
+				return err
+			}
+		} else {
+			fmt.Fprintln(tty, "Not stored. Revoke the client in the Tailscale console when you are done.")
 		}
 	}
 	_, err = fmt.Fprintln(os.Stdout, token)
@@ -201,6 +214,18 @@ func promptClient(tty *os.File, plain *secret) error {
 		return errors.New("that is not an OAuth client secret (tskey-client-...)")
 	}
 	return nil
+}
+
+func askYes(tty *os.File, prompt string) (bool, error) {
+	answer, err := newSecret(64)
+	if err != nil {
+		return false, err
+	}
+	defer answer.destroy()
+	if err := readTTY(tty, prompt, answer, true); err != nil {
+		return false, err
+	}
+	return isYes(answer.bytes()), nil
 }
 
 func splitClient(plain []byte) (id, secret []byte, err error) {

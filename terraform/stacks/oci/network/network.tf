@@ -227,6 +227,18 @@ module "network" {
   }
 }
 
+# Read after the module's changes: when IPv6 is first enabled on an existing VCN, the module output still holds the
+# empty pre-update list at plan time, while this read waits for apply and returns the /56 OCI allocated.
+data "oci_core_vcn" "this" {
+  vcn_id     = module.network.provisioned_vcn_ids[local.prefix].id
+  depends_on = [module.network]
+}
+
+moved {
+  from = module.network.oci_core_subnet.these["edge"]
+  to   = oci_core_subnet.edge
+}
+
 # The module takes subnet ipv6cidr_blocks only as static input, but the VCN's /56 is allocated by OCI at apply.
 # Passing it back into the module would be a cycle, so edge lives here and reuses the module's route table and empty security list.
 resource "oci_core_subnet" "edge" {
@@ -235,7 +247,7 @@ resource "oci_core_subnet" "edge" {
   display_name               = "edge-subnet"
   dns_label                  = "edge"
   cidr_block                 = local.subnet_cidrs.edge
-  ipv6cidr_blocks            = [cidrsubnet(module.network.provisioned_networking_resources.vcns[local.prefix].ipv6cidr_blocks[0], 8, 0)]
+  ipv6cidr_blocks            = [cidrsubnet(data.oci_core_vcn.this.ipv6cidr_blocks[0], 8, 0)]
   prohibit_public_ip_on_vnic = false
   prohibit_internet_ingress  = false
   route_table_id             = module.network.provisioned_route_table_ids["edge"].id

@@ -20,7 +20,7 @@ mock_provider "oci" {
   override_data {
     target = data.oci_core_images.ubuntu
     values = {
-      images = [{ id = "ocid1.image.oc1..ubuntu2404" }, { id = "ocid1.image.oc1..older" }]
+      images = [{ id = "ocid1.image.oc1..ubuntu2404min" }, { id = "ocid1.image.oc1..older" }]
     }
   }
 }
@@ -62,8 +62,17 @@ run "router" {
   }
 
   assert {
-    condition     = oci_core_instance.router.shape == "VM.Standard.E2.1.Micro"
-    error_message = "The router must be an Always Free VM.Standard.E2.1.Micro."
+    condition     = oci_core_instance.router.shape == "VM.Standard.E4.Flex"
+    error_message = "The router must be a VM.Standard.E4.Flex."
+  }
+
+  assert {
+    condition = (
+      oci_core_instance.router.shape_config[0].ocpus == 1 &&
+      oci_core_instance.router.shape_config[0].memory_in_gbs == 1 &&
+      oci_core_instance.router.shape_config[0].baseline_ocpu_utilization == "BASELINE_1_8"
+    )
+    error_message = "The router must stay at 1 OCPU, 1 GB and a 12.5% burstable baseline, the cheapest E4 size."
   }
 
   assert {
@@ -97,7 +106,7 @@ run "router" {
 
   assert {
     condition = (
-      oci_core_instance.router.source_details[0].source_id == "ocid1.image.oc1..ubuntu2404" &&
+      oci_core_instance.router.source_details[0].source_id == "ocid1.image.oc1..ubuntu2404min" &&
       oci_core_instance.router.source_details[0].boot_volume_size_in_gbs == "50"
     )
     error_message = "Expected the newest Ubuntu image on a 50 GB boot volume."

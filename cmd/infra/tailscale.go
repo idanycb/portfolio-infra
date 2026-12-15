@@ -29,9 +29,10 @@ type router struct {
 // tailscaleEnv returns TAILSCALE_API_KEY with a one-hour access token and,
 // with mintKey, TF_VAR_tailscale_auth_key with a single-use router key.
 //
-// The OAuth client secret behind the token lives age-encrypted on disk. Only a
-// short-lived child process (see tailscale_vault.go) ever decrypts it: this
-// process, which outlives the whole Terraform run, sees only the access token.
+// The OAuth client is pasted on every run, or, if you opt in, kept age-encrypted
+// on disk. Only a short-lived child process (see tailscale_vault.go) ever holds
+// it: this process, which outlives the whole Terraform run, sees only the
+// access token.
 func tailscaleEnv(mintKey bool) ([]string, error) {
 	if inCI() {
 		return nil, errors.New("refusing to run in CI: the management stack is applied from the laptop only")
@@ -147,6 +148,12 @@ func vaultPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "portfolio-infra", "tailscale-oauth.age"), nil
+}
+
+// isYes accepts y or yes in any case; anything else, including an empty answer, is no.
+func isYes(answer []byte) bool {
+	a := strings.ToLower(strings.TrimSpace(string(answer)))
+	return a == "y" || a == "yes"
 }
 
 func readRouter() (router, error) {
