@@ -1,0 +1,28 @@
+# Downloaded providers
+.terraform/
+
+# Terraform state
+*.tfstate
+*.tfstate.*
+
+# Local environment values
+*.tfvars
+*.tfvars.json
+
+# Credentials
+.oci/
+*.pem
+*.key
+
+# Execution plans
+*.tfplan
+
+# Crash logs
+crash.log
+crash.*.log
+
+# Local overrides
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json

@@ -1,0 +1,149 @@
+name: terraform
+
+on:
+  pull_request:
+    paths: &paths
+      - terraform/**
+      - scripts/terraform/**
+      - Makefile
+      - .github/workflows/terraform.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: Stack to plan and apply (directory under terraform/stacks/oci, e.g. network)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: 1.17.3
+  OCI_CLI_VERSION: 3.98.0
+  NO_COLOR: "1"
+
+jobs:
+  stacks:
+    name: Find stacks
+    runs-on: ubuntu-latest
+    outputs:
+      all: ${{ steps.find.outputs.all }}
+      deploy: ${{ steps.find.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - id: find
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          INPUT_STACK: ${{ inputs.stack }}
+        run: |
+          shopt -s nullglob dotglob
+          all=()
+          deploy=()
+          for dir in terraform/stacks/oci/*/; do
+            files=("$dir"*.tf)
+            (( ${#files[@]} )) || continue
+            stack="${dir%/}"
+            stack="${stack##*/}"
+            [[ "$stack" =~ ^[a-z0-9_-]+$ ]] ||
+              { echo "::error::Invalid stack directory name. Use lowercase letters, digits, underscores or hyphens."; exit 1; }
+            all+=("$stack")
+          done
+          case "$EVENT" in
+            workflow_dispatch)
+              for stack in "${all[@]}"; do
+                if [[ "$INPUT_STACK" == "$stack" ]]; then
+                  deploy=("$stack")
+                  break
+                fi
+              done
+              (( ${#deploy[@]} )) ||
+                { echo "::error::Unknown stack. Available: ${all[*]:-none}"; exit 1; } ;;
+            push)
+              if [[ "$BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                deploy=("${all[@]}")   # unknown base: treat everything as changed
+              else
+                changed="$(git diff --name-only "$BEFORE" "$GITHUB_SHA")"
+                if grep -q '^terraform/modules/oci/' <<<"$changed"; then
+                  deploy=("${all[@]}")   # shared module changed: any stack may use it
+                else
+                  for s in "${all[@]}"; do
+                    grep -q "^terraform/stacks/oci/$s/" <<<"$changed" && deploy+=("$s")
+                  done
+                fi
+              fi ;;
+          esac
+          to_json() { printf '%s\n' "$@" | jq -Rnc '[inputs | select(length > 0)]'; }
+          echo "all=$(to_json "${all[@]}")" >> "$GITHUB_OUTPUT"
+          echo "deploy=$(to_json "${deploy[@]}")" >> "$GITHUB_OUTPUT"
+          echo "Stacks: ${all[*]:-none}. To deploy: ${deploy[*]:-none}."
+
+  validate:
+    name: Validate ${{ matrix.stack }}
+    needs: stacks
+    if: needs.stacks.outputs.all != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: ${{ fromJSON(needs.stacks.outputs.all) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - env:
+          STACK: ${{ matrix.stack }}
+        run: make validate s="$STACK"
+
+  deploy:
+    name: Deploy ${{ matrix.stack }}
+    needs: [stacks, validate]
+    if: github.event_name != 'pull_request' && needs.stacks.outputs.deploy != '[]'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        stack: ${{ fromJSON(needs.stacks.outputs.deploy) }}
+    concurrency:
+      group: terraform-${{ matrix.stack }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Install OCI CLI
+        run: pipx install "oci-cli==${OCI_CLI_VERSION}"
+      - name: OCI session from GitHub OIDC
+        uses: gtrevorrow/oci-token-exchange-action@e8b0200e63131e48bc425ea4abf99135201b1e40 # v2.0.0
+        with:
+          oidc_client_identifier: ${{ secrets.OCI_CLIENT_CREDENTIALS }}
+          domain_base_url: ${{ vars.OCI_DOMAIN_URL }}
+          oidc_audience: ${{ vars.OCI_AUDIENCE }}
+          res_type: ${{ vars.OCI_RES_TYPE }}
+          oci_tenancy: ${{ vars.OCI_TENANCY_OCID }}
+          oci_region: ${{ vars.OCI_REGION }}
+          oci_profile: TERRAFORM
+          rpst_exp: 120
+          retry_count: 3
+      - name: Plan
+        env:
+          STACK: ${{ matrix.stack }}
+        run: make plan s="$STACK"
+      - name: Apply
+        env:
+          STACK: ${{ matrix.stack }}
+        run: make apply s="$STACK" y=1
