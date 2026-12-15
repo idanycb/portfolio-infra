@@ -32,6 +32,7 @@ done < <(
   find "$TARGET_PATH" -type f \( -name "*.yaml" -o -name "*.yml" \) \
     ! -name "kustomization.yaml" \
     ! -path "*/.git/*" \
+    ! -path "*/.github/*" \
     ! -path "*/.terraform/*" \
     ! -path "*/bootstrap/cloud-init.yaml" \
     ! -path "*/clusters/prod/flux-system/gotk-components.yaml" \
