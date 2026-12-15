@@ -78,6 +78,17 @@ jobs:
                 fi
               fi ;;
           esac
+          # CI holds no Cloudflare or Tailscale credentials yet, so these stacks are applied locally.
+          local_only=" cloudflare management "
+          kept=()
+          for s in "${deploy[@]}"; do
+            if [[ "$local_only" == *" $s "* ]]; then
+              echo "::notice::Skipping $s: apply it locally with make plan/apply s=$s."
+            else
+              kept+=("$s")
+            fi
+          done
+          deploy=("${kept[@]}")
           to_json() { printf '%s\n' "$@" | jq -Rnc '[inputs | select(length > 0)]'; }
           echo "all=$(to_json "${all[@]}")" >> "$GITHUB_OUTPUT"
           echo "deploy=$(to_json "${deploy[@]}")" >> "$GITHUB_OUTPUT"
