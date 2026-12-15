@@ -91,8 +91,14 @@ variable "state_bucket_name" {
   default     = "tf-state"
 }
 
+variable "local_state_bucket_name" {
+  description = "Object Storage bucket holding state for the stacks applied only from the laptop (localOnlyStacks in cmd/infra/stacks.go). CI has no access to it. Must match localStateBucket there."
+  type        = string
+  default     = "tf-state-local"
+}
+
 variable "ci_runs_bucket_name" {
-  description = "Object Storage bucket holding the full Terraform output of CI runs. Must match RUNS_BUCKET in the Makefile."
+  description = "Object Storage bucket holding the full Terraform output of CI runs. Must match runsBucket in cmd/infra/stacks.go."
   type        = string
   default     = "ci-runs"
 }

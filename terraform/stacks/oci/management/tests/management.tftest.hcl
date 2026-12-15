@@ -50,6 +50,8 @@ variables {
   oci_profile  = "MOCK"
   tenancy_ocid = "ocid1.tenancy.oc1..mock"
   admin_logins = ["admin@example.com"]
+
+  tailscale_auth_key = "tskey-auth-first"
 }
 
 run "router" {
@@ -107,14 +109,8 @@ run "router" {
   }
 
   assert {
-    condition = (
-      tailscale_tailnet_key.router.reusable == false &&
-      tailscale_tailnet_key.router.ephemeral == false &&
-      tailscale_tailnet_key.router.preauthorized == true &&
-      tailscale_tailnet_key.router.expiry == 3600 &&
-      tailscale_tailnet_key.router.tags == toset(["tag:portfolio-router"])
-    )
-    error_message = "The auth key must be single-use, preauthorized, non-ephemeral, 1h and tagged tag:portfolio-router."
+    condition     = strcontains(base64decode(oci_core_instance.router.metadata.user_data), jsonencode("tskey-auth-first"))
+    error_message = "user_data must carry the auth key passed in tailscale_auth_key."
   }
 
   assert {
@@ -139,16 +135,16 @@ run "router" {
   assert {
     condition = (
       toset(jsondecode(tailscale_acl.this.acl).acls[0].dst) == toset(["10.10.1.0/24:6443", "tag:portfolio-router:22"]) &&
-      keys(jsondecode(tailscale_acl.this.acl).autoApprovers.routes) == ["10.10.1.0/24", "10.10.32.0/19"] &&
+      keys(jsondecode(tailscale_acl.this.acl).autoApprovers.routes) == ["10.10.1.0/24"] &&
       jsondecode(tailscale_acl.this.acl).tagOwners["tag:portfolio-router"] == ["admin@example.com"]
     )
-    error_message = "ACL must open only 6443 on the control-plane subnet and port 22 on the router, and auto-approve exactly the control-plane and pod routes."
+    error_message = "ACL must open only 6443 on the control-plane subnet and port 22 on the router, and auto-approve only the control-plane route."
   }
 
   assert {
     condition = (
       yamldecode(base64decode(oci_core_instance.router.metadata.user_data)).runcmd != null &&
-      length([for c in yamldecode(base64decode(oci_core_instance.router.metadata.user_data)).runcmd : c if length(regexall("--advertise-routes=10\\.10\\.1\\.0/24,10\\.10\\.32\\.0/19", jsonencode(c))) > 0 && length(regexall("--advertise-tags=tag:portfolio-router", jsonencode(c))) > 0 && length(regexall("--ssh", jsonencode(c))) > 0 && length(regexall("--hostname=portfolio-router", jsonencode(c))) > 0]) == 1
+      length([for c in yamldecode(base64decode(oci_core_instance.router.metadata.user_data)).runcmd : c if length(regexall("--advertise-routes=10\\.10\\.1\\.0/24\"", jsonencode(c))) > 0 && length(regexall("--advertise-tags=tag:portfolio-router", jsonencode(c))) > 0 && length(regexall("--ssh", jsonencode(c))) > 0 && length(regexall("--hostname=portfolio-router", jsonencode(c))) > 0]) == 1
     )
     error_message = "user_data must be valid cloud-config whose single tailscale up line carries the routes, tag, hostname and --ssh."
   }
@@ -157,6 +153,63 @@ run "router" {
     condition     = output.tailscale_hostname == "portfolio-router" && output.router_tag == "tag:portfolio-router"
     error_message = "Output contract changed."
   }
+}
+
+# Every infra plan mints a fresh key. That alone must not replace the router.
+run "new_auth_key_keeps_router" {
+  command = plan
+
+  variables {
+    availability_domain_number = 2
+    tailscale_auth_key         = "tskey-auth-second"
+  }
+
+  assert {
+    condition     = oci_core_instance.router.id == run.router.instance_id
+    error_message = "A new auth key must not replace the router."
+  }
+}
+
+run "template_change_replaces_router" {
+  command = apply
+
+  variables {
+    availability_domain_number = 2
+    admin_logins               = ["admin@example.com"]
+  }
+
+  override_data {
+    target = data.terraform_remote_state.network
+    values = {
+      outputs = {
+        compartment_ids = { network = "ocid1.compartment.oc1..network", app = "ocid1.compartment.oc1..app" }
+        subnet_ids      = { edge = "ocid1.subnet.oc1..edge" }
+        nsg_ids         = { edge = "ocid1.networksecuritygroup.oc1..edge" }
+        subnet_cidrs = {
+          edge          = "10.10.0.0/24"
+          control_plane = "10.10.2.0/24"
+          workers       = "10.10.4.0/22"
+          management    = "10.10.9.0/24"
+          pods          = "10.10.32.0/19"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = oci_core_instance.router.id != run.router.instance_id
+    error_message = "A change to the rendered cloud-init (here, the advertised control-plane route) must change the replacement trigger."
+  }
+}
+
+run "rejects_non_auth_key" {
+  command = plan
+
+  variables {
+    tailscale_auth_key = "tskey-api-wrongkind"
+  }
+
+  expect_failures = [var.tailscale_auth_key]
 }
 
 run "rejects_wildcard_login" {

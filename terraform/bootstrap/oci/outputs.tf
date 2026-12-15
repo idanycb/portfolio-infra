@@ -6,6 +6,11 @@ output "state_bucket" {
   }
 }
 
+output "local_state_bucket" {
+  description = "Bucket for the local-only stacks' state. CI has no access to it."
+  value       = oci_objectstorage_bucket.local_state.name
+}
+
 output "terraform_local_user_id" {
   description = "OCID of terraform-local."
   value       = oci_identity_user.local.id

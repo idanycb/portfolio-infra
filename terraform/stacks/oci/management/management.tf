@@ -1,5 +1,6 @@
 locals {
-  hostname = "portfolio-router"
+  router   = jsondecode(file("${path.module}/router.json"))
+  hostname = local.router.hostname
   shape    = "VM.Standard.E2.1.Micro"
 
   network        = data.terraform_remote_state.network.outputs
@@ -13,18 +14,20 @@ locals {
     "stack"       = "management"
   }
 
-  user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
-    auth_key         = tailscale_tailnet_key.router.key
+  cloud_init = {
     hostname         = local.hostname
     advertise_routes = join(",", local.routes)
     tag              = local.router_tag
-  })
+  }
+  user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", merge(local.cloud_init, { auth_key = var.tailscale_auth_key }))
 }
 
 # OCI applies user_data only on first boot and updates it in place, so a change would
 # silently do nothing. Hashing it into a trigger turns every change into a replacement.
+# The hash leaves out the auth key: every plan brings a fresh one, and only a VM being
+# created needs it.
 resource "terraform_data" "user_data" {
-  input = sha256(local.user_data)
+  input = sha256(templatefile("${path.module}/cloud-init.yaml.tftpl", merge(local.cloud_init, { auth_key = "" })))
 }
 
 resource "oci_core_instance" "router" {
@@ -58,8 +61,11 @@ resource "oci_core_instance" "router" {
 
   freeform_tags = local.tags
 
+  # The policy must own the router tag and auto-approve its routes before it boots.
+  depends_on = [tailscale_acl.this]
+
   lifecycle {
     replace_triggered_by = [terraform_data.user_data]
-    ignore_changes       = [source_details[0].source_id]
+    ignore_changes       = [metadata, source_details[0].source_id]
   }
 }

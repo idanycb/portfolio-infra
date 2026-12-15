@@ -33,22 +33,24 @@ run "tunnel_is_remotely_managed" {
   }
 }
 
-run "only_ingress_is_the_edge_gateway" {
+run "single_wildcard_route_to_the_edge_gateway" {
   command = apply
 
   assert {
-    condition     = length(cloudflare_zero_trust_tunnel_cloudflared_config.this.config.ingress) == 1
-    error_message = "Ingress must be a single catch-all rule."
+    condition = (
+      length(cloudflare_zero_trust_tunnel_cloudflared_config.this.config.ingress) == 2 &&
+      cloudflare_zero_trust_tunnel_cloudflared_config.this.config.ingress[0].hostname == "*.danycb.com" &&
+      cloudflare_zero_trust_tunnel_cloudflared_config.this.config.ingress[0].service == "http://edge-gateway.envoy-gateway-system.svc.cluster.local:80"
+    )
+    error_message = "Ingress must be one wildcard route for *.<zone> to the edge-gateway ClusterIP URL."
   }
 
   assert {
-    condition     = cloudflare_zero_trust_tunnel_cloudflared_config.this.config.ingress[0].service == "http://edge-gateway.envoy-gateway-system.svc.cluster.local:80"
-    error_message = "The only ingress service must be the edge-gateway ClusterIP URL."
-  }
-
-  assert {
-    condition     = cloudflare_zero_trust_tunnel_cloudflared_config.this.config.ingress[0].hostname == null
-    error_message = "The ingress rule must be a catch-all with no hostname."
+    condition = (
+      cloudflare_zero_trust_tunnel_cloudflared_config.this.config.ingress[1].hostname == null &&
+      cloudflare_zero_trust_tunnel_cloudflared_config.this.config.ingress[1].service == "http_status:404"
+    )
+    error_message = "The last rule must answer 404 for every hostname outside the zone wildcard."
   }
 }
 

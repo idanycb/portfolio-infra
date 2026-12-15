@@ -38,3 +38,14 @@ variable "availability_domain_number" {
     error_message = "availability_domain_number must be a whole number of at least 1."
   }
 }
+
+variable "tailscale_auth_key" {
+  description = "Single-use Tailscale auth key the router joins with on first boot. infra plan management mints one per plan (cmd/infra/tailscale.go). It stays in state and instance metadata, and is useless after it expires."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = startswith(var.tailscale_auth_key, "tskey-auth-")
+    error_message = "tailscale_auth_key must be a Tailscale auth key (tskey-auth-...)."
+  }
+}

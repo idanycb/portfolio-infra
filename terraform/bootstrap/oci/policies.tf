@@ -2,6 +2,7 @@ locals {
 
   state_bucket   = "target.bucket.name = '${var.state_bucket_name}'"
   ci_runs_bucket = "target.bucket.name = '${var.ci_runs_bucket_name}'"
+  local_bucket   = "target.bucket.name = '${var.local_state_bucket_name}'"
 
   runner_grants = [
     { permission = "inspect compartments", scope = "compartment ${var.parent_compartment_name}" },
@@ -23,6 +24,8 @@ locals {
   ]
 
   group_only_grants = [
+    { permission = "read buckets", scope = "compartment terraform", conditions = [local.local_bucket] },
+    { permission = "manage objects", scope = "compartment terraform", conditions = [local.local_bucket] },
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.ci_runs_bucket] },
     { permission = "read objects", scope = "compartment terraform", conditions = [local.ci_runs_bucket] },
   ]

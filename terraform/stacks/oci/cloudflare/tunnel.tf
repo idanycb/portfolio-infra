@@ -1,5 +1,6 @@
 locals {
-  # Every hostname goes to Envoy Gateway. A new app needs only a DNS record and an HTTPRoute.
+  # One wildcard route to Envoy Gateway, set once here. A new app needs only a DNS record
+  # (cloudflare-apps stack, through CI) and an HTTPRoute (Argo CD). Anything else gets a 404.
   gateway_service = "http://edge-gateway.envoy-gateway-system.svc.cluster.local:80"
 }
 
@@ -26,7 +27,10 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "this" {
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.this.id
 
   config = {
-    ingress = [{ service = local.gateway_service }]
+    ingress = [
+      { hostname = "*.${var.zone_name}", service = local.gateway_service },
+      { service = "http_status:404" },
+    ]
   }
 }
 
