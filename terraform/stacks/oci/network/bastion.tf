@@ -2,7 +2,7 @@ resource "oci_bastion_bastion" "this" {
   count = var.enable_bastion ? 1 : 0
 
   bastion_type                 = "STANDARD"
-  compartment_id               = local.network_compartment_id
+  compartment_id               = local.compartment_ids.network
   name                         = "${local.prefix}bastion"
   target_subnet_id             = module.network.provisioned_subnet_ids["management"].id
   client_cidr_block_allow_list = var.bastion_client_cidrs
@@ -16,7 +16,7 @@ resource "oci_bastion_bastion" "this" {
 locals {
   bastion_rules = var.enable_bastion ? {
     api = { nsg = "control_plane", port = 6443, description = "Bastion port forwarding to the Kubernetes API." }
-    ssh = { nsg = "management", port = 22, description = "Bastion sessions to SSH on administrative VMs." }
+    ssh = { nsg = "edge", port = 22, description = "Bastion sessions to SSH on the Tailscale VM." }
   } : {}
 }
 

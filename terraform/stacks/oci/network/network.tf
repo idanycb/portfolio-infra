@@ -23,22 +23,17 @@ locals {
   }
 
   stateful_tcp = { protocol = "TCP", stateless = false }
+  stateful_udp = { protocol = "UDP", stateless = false }
   path_mtu     = { protocol = "ICMP", stateless = false, icmp_type = 3, icmp_code = 4 }
   all_oci      = "all-services"
   internet     = "0.0.0.0/0"
+  internet_v6  = "::/0"
 
   private_subnet = { prohibit_public_ip_on_vnic = true, prohibit_internet_ingress = true }
 
+  # edge is not here: it is a root resource (oci_core_subnet.edge) because its IPv6 /64 comes from the VCN.
   subnets = merge(
     {
-      edge = {
-        display_name               = "edge-subnet"
-        dns_label                  = "edge"
-        prohibit_public_ip_on_vnic = false
-        prohibit_internet_ingress  = false
-        route_table_key            = "public"
-        security_list_keys         = ["empty"]
-      }
       control_plane = merge(local.private_subnet, {
         display_name       = "control-plane-subnet"
         dns_label          = "controlplane"
@@ -76,10 +71,11 @@ locals {
 
   route_tables = merge(
     {
-      public = {
-        display_name = "public-rt"
+      edge = {
+        display_name = "edge-rt"
         route_rules = {
-          internet = { network_entity_id = "IGW", destination = local.internet, destination_type = "CIDR_BLOCK", description = "Internet through the Internet Gateway." }
+          internet_v6 = { network_entity_id = "IGW", destination = local.internet_v6, destination_type = "CIDR_BLOCK", description = "IPv6 internet through the Internet Gateway." }
+          internet    = { network_entity_id = "NATGW", destination = local.internet, destination_type = "CIDR_BLOCK", description = "IPv4 internet through the NAT Gateway." }
         }
       }
       private = {
@@ -109,14 +105,23 @@ locals {
       ingress_rules = []
       egress_rules = var.enable_bastion ? [
         merge(local.stateful_tcp, { description = "Bastion endpoint to the private Kubernetes API.", dst = local.subnet_cidrs.control_plane, dst_type = "CIDR_BLOCK", dst_port_min = 6443, dst_port_max = 6443 }),
-        merge(local.stateful_tcp, { description = "Bastion endpoint to SSH on administrative VMs.", dst = local.subnet_cidrs.management, dst_type = "CIDR_BLOCK", dst_port_min = 22, dst_port_max = 22 }),
+        merge(local.stateful_tcp, { description = "Bastion endpoint to SSH on the Tailscale VM.", dst = local.subnet_cidrs.edge, dst_type = "CIDR_BLOCK", dst_port_min = 22, dst_port_max = 22 }),
       ] : []
     }
   }
 
   network_security_groups = merge(
     {
-      edge = { display_name = "edge-nsg", ingress_rules = {}, egress_rules = {} }
+      edge = {
+        display_name = "edge-nsg"
+        ingress_rules = {
+          tailscale = merge(local.stateful_udp, { description = "Tailscale direct connections over IPv6.", src = local.internet_v6, src_type = "CIDR_BLOCK", dst_port_min = 41641, dst_port_max = 41641 })
+        }
+        egress_rules = {
+          internet    = { description = "IPv4 egress through the NAT Gateway and to private subnets.", protocol = "ALL", stateless = false, dst = local.internet, dst_type = "CIDR_BLOCK" }
+          internet_v6 = { description = "IPv6 egress to the internet.", protocol = "ALL", stateless = false, dst = local.internet_v6, dst_type = "CIDR_BLOCK" }
+        }
+      }
 
       control_plane = {
         display_name = "control-plane-nsg"
@@ -125,6 +130,7 @@ locals {
           workers_oke     = merge(local.stateful_tcp, { description = "Workers to the OKE control plane.", src = "workers", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 12250, dst_port_max = 12250 })
           pods_api        = merge(local.stateful_tcp, { description = "Pods to the Kubernetes API.", src = "pods", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 6443, dst_port_max = 6443 })
           pods_oke        = merge(local.stateful_tcp, { description = "Pods to the OKE control plane.", src = "pods", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 12250, dst_port_max = 12250 })
+          edge_api        = merge(local.stateful_tcp, { description = "Tailscale VM to the Kubernetes API.", src = "edge", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 6443, dst_port_max = 6443 })
           workers_pathmtu = merge(local.path_mtu, { description = "Path MTU discovery from workers.", src = "workers", src_type = "NETWORK_SECURITY_GROUP" })
         }
         egress_rules = {
@@ -160,6 +166,7 @@ locals {
           pods_all          = { description = "All traffic between pods.", protocol = "ALL", stateless = false, src = "pods", src_type = "NETWORK_SECURITY_GROUP" }
           workers_all       = { description = "Workers to pods on any node.", protocol = "ALL", stateless = false, src = "workers", src_type = "NETWORK_SECURITY_GROUP" }
           control_plane_all = { description = "Kubernetes API endpoint to pods, including webhooks.", protocol = "ALL", stateless = false, src = "control_plane", src_type = "NETWORK_SECURITY_GROUP" }
+          edge_tcp          = merge(local.stateful_tcp, { description = "Tailscale VM to pods; Calico decides per namespace.", src = "edge", src_type = "NETWORK_SECURITY_GROUP" })
         }
         egress_rules = {
           pods_all             = { description = "All traffic between pods.", protocol = "ALL", stateless = false, dst = "pods", dst_type = "NETWORK_SECURITY_GROUP" }
@@ -169,6 +176,8 @@ locals {
           oci_services         = merge(local.stateful_tcp, { description = "Pods to OCI services.", dst = local.all_oci, dst_type = "SERVICE_CIDR_BLOCK" })
           oci_services_pathmtu = merge(local.path_mtu, { description = "Path MTU discovery to OCI services.", dst = local.all_oci, dst_type = "SERVICE_CIDR_BLOCK" })
           internet_https       = merge(local.stateful_tcp, { description = "HTTPS egress for application dependencies.", dst = local.internet, dst_type = "CIDR_BLOCK", dst_port_min = 443, dst_port_max = 443 })
+          cloudflared_tcp      = merge(local.stateful_tcp, { description = "cloudflared to the Cloudflare tunnel edge.", dst = local.internet, dst_type = "CIDR_BLOCK", dst_port_min = 7844, dst_port_max = 7844 })
+          cloudflared_udp      = merge(local.stateful_udp, { description = "cloudflared QUIC to the Cloudflare tunnel edge.", dst = local.internet, dst_type = "CIDR_BLOCK", dst_port_min = 7844, dst_port_max = 7844 })
         }
       }
 
@@ -184,7 +193,7 @@ module "network" {
   source = "github.com/oci-landing-zones/terraform-oci-modules-networking?ref=v0.9.2"
 
   network_configuration = {
-    default_compartment_id    = local.network_compartment_id
+    default_compartment_id    = local.compartment_ids.network
     default_freeform_tags     = local.tags
     default_enable_cis_checks = true
 
@@ -195,7 +204,7 @@ module "network" {
             display_name   = "${local.prefix}-vcn"
             cidr_blocks    = [local.vcn_cidr]
             dns_label      = local.prefix
-            is_ipv6enabled = false
+            is_ipv6enabled = true
 
             default_security_list = { ingress_rules = [], egress_rules = [] }
 
@@ -216,4 +225,20 @@ module "network" {
       }
     }
   }
+}
+
+# The module takes subnet ipv6cidr_blocks only as static input, but the VCN's /56 is allocated by OCI at apply.
+# Passing it back into the module would be a cycle, so edge lives here and reuses the module's route table and empty security list.
+resource "oci_core_subnet" "edge" {
+  compartment_id             = local.compartment_ids.network
+  vcn_id                     = module.network.provisioned_vcn_ids[local.prefix].id
+  display_name               = "edge-subnet"
+  dns_label                  = "edge"
+  cidr_block                 = local.subnet_cidrs.edge
+  ipv6cidr_blocks            = [cidrsubnet(module.network.provisioned_networking_resources.vcns[local.prefix].ipv6cidr_blocks[0], 8, 0)]
+  prohibit_public_ip_on_vnic = false
+  prohibit_internet_ingress  = false
+  route_table_id             = module.network.provisioned_route_table_ids["edge"].id
+  security_list_ids          = [module.network.provisioned_security_list_ids["empty"].id]
+  freeform_tags              = local.tags
 }
