@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // Cluster commands always use the local Terraform stacks with profile -p (default TERRAFORM).
@@ -50,29 +54,81 @@ func rootSource() (appSource, error) {
 	return srcs[0], nil
 }
 
-// writeKubeconfig writes a fresh kubeconfig for the OKE private endpoint (a
-// rebuilt cluster never leaves a stale one) and points KUBECONFIG at it.
-func writeKubeconfig(o opts) (string, error) {
-	if err := requireCmd("oci", "kubectl"); err != nil {
-		return "", err
-	}
-	outs, err := stackOutputs(o, "oke")
+// openCluster is the laptop's admin path to the private OKE API: it points the
+// Bastion allowlist at this laptop, opens a port-forwarding session and writes a
+// fresh kubeconfig (a rebuilt cluster never leaves a stale one) whose server is
+// the local end of the tunnel. KUBECONFIG points at the file. Call the close
+// func when done: it ends ssh and deletes the session.
+func openCluster(o opts) (string, func(), error) {
+	// Its own file: the shared one belongs to a running `infra tunnel`, whose port this command must not overwrite.
+	file, t, err := connectCluster(o, fmt.Sprintf(".cache/kubeconfig-%d", os.Getpid()))
 	if err != nil {
-		return "", fmt.Errorf("could not read the oke stack outputs. Is the stack applied? %w", err)
+		return "", nil, err
 	}
-	clusterID, err := outputString(outs, "cluster_id")
+	return file, func() { t.close(); os.Remove(file) }, nil
+}
+
+func connectCluster(o opts, kubeconfig string) (string, *bastionTunnel, error) {
+	if err := requireCmd("oci", "kubectl", "ssh", "ssh-keygen"); err != nil {
+		return "", nil, err
+	}
+	okeOuts, err := stackOutputs(o, "oke")
 	if err != nil {
-		return "", errors.New("the oke stack has no cluster_id output")
+		return "", nil, fmt.Errorf("could not read the oke stack outputs. Is the stack applied? %w", err)
+	}
+	clusterID, err := outputString(okeOuts, "cluster_id")
+	if err != nil {
+		return "", nil, errors.New("the oke stack has no cluster_id output")
+	}
+	endpoint, err := outputString(okeOuts, "private_endpoint")
+	if err != nil {
+		return "", nil, errors.New("the oke stack has no private_endpoint output")
+	}
+	target, err := netip.ParseAddrPort(endpoint)
+	if err != nil {
+		return "", nil, fmt.Errorf("the oke private_endpoint %q is not ip:port: %w", endpoint, err)
+	}
+	netOuts, err := stackOutputs(o, "network")
+	if err != nil {
+		return "", nil, fmt.Errorf("could not read the network stack outputs. Is the stack applied? %w", err)
+	}
+	bastionID, err := outputString(netOuts, "bastion_id")
+	if err != nil {
+		return "", nil, errors.New("the network stack has no bastion_id output")
 	}
 	oci, err := loadSession(or(o.profile, "TERRAFORM"), o.region)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := oci.require(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
-	file, err := filepath.Abs(or(os.Getenv("PORTFOLIO_KUBECONFIG"), ".cache/kubeconfig"))
+	ip, err := laptopIPv4()
+	if err != nil {
+		return "", nil, err
+	}
+	if err := ensureBastionAllowlist(oci, bastionID, ip); err != nil {
+		return "", nil, err
+	}
+	t, err := openTunnel(oci, bastionID, target)
+	if err != nil {
+		return "", nil, err
+	}
+	file, err := writeTunnelKubeconfig(oci, clusterID, t, kubeconfig)
+	if err != nil {
+		t.close()
+		return "", nil, err
+	}
+	os.Setenv("KUBECONFIG", file)
+	wd, _ := os.Getwd()
+	rel, _ := filepath.Rel(wd, file)
+	okf("Kubeconfig for %s written to %s, through 127.0.0.1:%d.", clusterID, rel, t.localPort)
+	return file, t, nil
+}
+
+func writeTunnelKubeconfig(oci *OCI, clusterID string, t *bastionTunnel, kubeconfig string) (string, error) {
+	file, err := filepath.Abs(kubeconfig)
 	if err != nil {
 		return "", err
 	}
@@ -100,9 +156,30 @@ func writeKubeconfig(o opts) (string, error) {
 	if _, err := kube(args...); err != nil {
 		return "", err
 	}
-	os.Setenv("KUBECONFIG", file)
-	wd, _ := os.Getwd()
-	rel, _ := filepath.Rel(wd, file)
-	okf("Kubeconfig for %s written to %s.", clusterID, rel)
+	// The API certificate is valid for the private endpoint's IP, not for 127.0.0.1.
+	cluster, err := kube("config", "--kubeconfig", file, "view", "-o", "jsonpath={.clusters[0].name}")
+	if err != nil {
+		return "", err
+	}
+	if _, err := kube("config", "--kubeconfig", file, "set-cluster", strings.TrimSpace(cluster),
+		fmt.Sprintf("--server=https://127.0.0.1:%d", t.localPort), "--tls-server-name="+t.target.Addr().String()); err != nil {
+		return "", err
+	}
 	return file, nil
+}
+
+func cmdTunnel(o opts) error {
+	if err := noArgs(o); err != nil {
+		return err
+	}
+	file, t, err := connectCluster(o, or(os.Getenv("PORTFOLIO_KUBECONFIG"), ".cache/kubeconfig"))
+	if err != nil {
+		return err
+	}
+	defer t.close()
+	fmt.Fprintf(os.Stderr, "Tunnel up on 127.0.0.1:%d. In another terminal:\n", t.localPort)
+	fmt.Printf("export KUBECONFIG=%s\n", file)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return t.keepUp(ctx)
 }

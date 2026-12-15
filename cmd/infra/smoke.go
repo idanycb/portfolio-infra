@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +59,7 @@ func cmdSmoke(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	if err := requireCmd("kubectl", "tailscale", "oci"); err != nil {
+	if err := requireCmd("kubectl", "ssh", "ssh-keygen", "oci"); err != nil {
 		return err
 	}
 	wait := 600 * time.Second
@@ -86,7 +85,7 @@ func cmdSmoke(o opts) error {
 	fmt.Fprintf(os.Stderr, "%s==>%s Milestone 1 smoke checks\n", cBold+cCyan, cReset)
 	deadline := time.Now().Add(wait)
 
-	admin := s.check("admin path: the laptop reaches the Kubernetes API through Tailscale", s.adminPath)
+	admin := s.check("admin path: the laptop reaches the Kubernetes API through a Bastion session", s.adminPath)
 	cluster := func(label string, fn func() result) {
 		if admin {
 			s.check(label, fn)
@@ -97,13 +96,13 @@ func cmdSmoke(o opts) error {
 	cluster("gitops: every Argo CD Application is Synced and Healthy", func() result { return s.gitopsApplications(deadline) })
 	cluster("gitops: ClusterSecretStore infisical is Ready", func() result { return s.gitopsStore(deadline) })
 	cluster("secrets: Infisical trusts the cluster's current signing keys (needs INFISICAL_IDENTITY_ID)", func() result {
-		setup, err := openInfisicalSetup(s.o)
+		setup, err := openInfisicalSetup()
 		if err != nil {
 			return errLines("could not compare the keys:", err)
 		}
 		return setup.keysRegistered()
 	})
-	cluster("private path: portfolio-router reaches the echo pod IP", s.privatePodIP)
+	cluster("private path: the laptop reaches the echo pod through the tunnel (kubectl port-forward)", s.privatePodIP)
 	cluster("private path: a pod in a namespace without an allow rule is blocked", s.privateBlocked)
 
 	if admin {
@@ -178,12 +177,14 @@ func errLines(prefix string, err error) result {
 // 1. admin path
 
 func (s *smoke) adminPath() result {
-	if _, err := writeKubeconfig(s.o); err != nil {
-		return errLines("could not write a kubeconfig for the OKE private endpoint:", err)
+	_, closeCluster, err := openCluster(s.o)
+	if err != nil {
+		return errLines("could not open a Bastion session and write a kubeconfig for the OKE private endpoint:", err)
 	}
+	s.addCleanup(func() error { closeCluster(); return nil })
 	ready, err := kube("--request-timeout=20s", "get", "--raw", "/readyz")
 	if err != nil {
-		return fail("kubectl get --raw /readyz: "+err.Error(), "Is Tailscale up and the subnet route approved?")
+		return fail("kubectl get --raw /readyz: "+err.Error(), "The Bastion session is up, but the Kubernetes API did not answer through it.")
 	}
 	if strings.TrimSpace(ready) != "ok" {
 		return fail("/readyz answered: " + ready)
@@ -292,48 +293,81 @@ func (s *smoke) gitopsStore(deadline time.Time) result {
 
 // 3. private path
 
-func echoPodIP() (string, bool) {
-	ip, _ := kube("-n", "echo", "get", "pods", "-l", "app.kubernetes.io/name=echo", "--field-selector=status.phase=Running",
-		"-o", "jsonpath={.items[0].status.podIP}")
-	ip = strings.TrimSpace(ip)
+func echoPod() (name, ip string, ok bool) {
+	out, _ := kube("-n", "echo", "get", "pods", "-l", "app.kubernetes.io/name=echo", "--field-selector=status.phase=Running",
+		"-o", "jsonpath={.items[0].metadata.name} {.items[0].status.podIP}")
+	name, ip, _ = strings.Cut(strings.TrimSpace(out), " ")
 	parsed := net.ParseIP(ip)
-	return ip, parsed != nil && parsed.To4() != nil
+	return name, ip, name != "" && parsed != nil && parsed.To4() != nil
 }
 
 func hasLine(body, line string) bool {
 	return slices.Contains(strings.Split(strings.ReplaceAll(body, "\r", ""), "\n"), line)
 }
 
+// portForward starts kubectl port-forward to target:remote on a free local port and waits until that port accepts connections.
+func portForward(namespace, target string, remote int) (port int, stop func(), err error) {
+	port, err = freePort()
+	if err != nil {
+		return 0, nil, err
+	}
+	var stderr bytes.Buffer
+	cmd := kubectl("-n", namespace, "port-forward", target, fmt.Sprintf("%d:%d", port, remote))
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return 0, nil, err
+	}
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	stop = func() {
+		cmd.Process.Kill()
+		<-done
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		select {
+		case <-done:
+			return 0, nil, fmt.Errorf("kubectl port-forward exited: %s", strings.TrimSpace(stderr.String()))
+		default:
+		}
+		if c, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port), time.Second); err == nil {
+			c.Close()
+			return port, stop, nil
+		}
+		if time.Now().After(deadline) {
+			stop()
+			return 0, nil, fmt.Errorf("kubectl port-forward did not listen within 30 s: %s", strings.TrimSpace(stderr.String()))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 func (s *smoke) privatePodIP() result {
-	ip, ok := echoPodIP()
+	pod, ip, ok := echoPod()
 	if !ok {
 		return fail("no running echo pod in namespace echo")
 	}
-	outs, err := stackOutputs(s.o, "management")
+	port, stop, err := portForward("echo", "pod/"+pod, 8080)
 	if err != nil {
-		return errLines("could not read the management stack outputs:", err)
+		return errLines(fmt.Sprintf("kubectl -n echo port-forward pod/%s failed:", pod), err)
 	}
-	host, err := outputString(outs, "tailscale_hostname")
+	defer stop()
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d/", port))
 	if err != nil {
-		return fail("no tailscale_hostname in the management stack outputs")
+		return errLines(fmt.Sprintf("GET http://127.0.0.1:%d/ through the port-forward failed:", port), err)
 	}
-	user := or(os.Getenv("MGMT_SSH_USER"), "ubuntu")
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	body, err := output(exec.CommandContext(ctx, "tailscale", "ssh", user+"@"+host, "curl -fsS --max-time 10 http://"+ip+":8080/"))
-	if err != nil {
-		return fail(append([]string{fmt.Sprintf("tailscale ssh %s@%s curl http://%s:8080/ failed:", user, host, ip)}, lines(err.Error(), 5)...)...)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if !hasLine(string(body), echoMarker) {
+		return fail(append([]string{"the port-forward answered, but not with the echo app:"}, lines(string(body), 5)...)...)
 	}
-	if !hasLine(body, echoMarker) {
-		return fail(append([]string{host + " answered, but not with the echo app:"}, lines(body, 5)...)...)
-	}
-	return pass(fmt.Sprintf("%s reached the echo pod at %s:8080", host, ip))
+	return pass(fmt.Sprintf("kubectl port-forward reached %s (%s) on 8080 through the Bastion tunnel", pod, ip))
 }
 
 var probeResult = regexp.MustCompile(`control=[0-9]* probe=[0-9]*`)
 
 func (s *smoke) privateBlocked() result {
-	ip, ok := echoPodIP()
+	_, ip, ok := echoPod()
 	if !ok {
 		return fail("no running echo pod in namespace echo")
 	}

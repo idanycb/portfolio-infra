@@ -35,13 +35,15 @@ func cmdClusterBootstrap(o opts) error {
 	if err != nil {
 		return err
 	}
-	if err := clusterAccess(o); err != nil {
+	closeCluster, err := clusterAccess(o)
+	if err != nil {
 		return err
 	}
+	defer closeCluster()
 	if err := createNamespaces(argocdNamespace, esoNamespace); err != nil {
 		return err
 	}
-	setup, err := openInfisicalSetup(o)
+	setup, err := openInfisicalSetup()
 	if err != nil {
 		return err
 	}
@@ -70,8 +72,9 @@ func cmdClusterBootstrap(o opts) error {
 	fmt.Fprint(os.Stderr, `
 Next:
   infra smoke                     wait for the first sync and run the milestone 1 checks
+  infra tunnel                    in a second terminal, for the kubectl commands below (export the KUBECONFIG it prints)
   kubectl -n argocd get applications
-  kubectl -n argocd port-forward svc/argocd-server 8080:443    the UI, over Tailscale only
+  kubectl -n argocd port-forward svc/argocd-server 8080:443    the UI
   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
 `)
 	return nil
@@ -159,13 +162,23 @@ func bootstrapPreflight() (string, error) {
 	return project, nil
 }
 
-func clusterAccess(o opts) error {
-	logf("Writing the kubeconfig")
-	if _, err := writeKubeconfig(o); err != nil {
-		return err
+// clusterAccess opens the Bastion tunnel and checks this user is cluster-admin on it. The caller defers the returned close.
+func clusterAccess(o opts) (func(), error) {
+	logf("Opening the Bastion tunnel and writing the kubeconfig")
+	_, closeCluster, err := openCluster(o)
+	if err != nil {
+		return nil, err
 	}
+	if err := checkClusterAdmin(o); err != nil {
+		closeCluster()
+		return nil, err
+	}
+	return closeCluster, nil
+}
+
+func checkClusterAdmin(o opts) error {
 	if _, err := kube("--request-timeout=20s", "get", "--raw", "/readyz"); err != nil {
-		return errors.New("the private API endpoint does not answer. Is Tailscale up, and is the subnet router's route approved?")
+		return errors.New("the private API endpoint does not answer through the Bastion tunnel")
 	}
 	if can, _ := kube("auth", "can-i", "*", "*"); strings.TrimSpace(can) != "yes" {
 		userID := "<terraform_local_user_id>"

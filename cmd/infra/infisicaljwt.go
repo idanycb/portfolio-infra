@@ -273,19 +273,25 @@ type infisicalSetup struct {
 	keys     signingKeys
 }
 
-func openInfisicalSetup(o opts) (*infisicalSetup, error) {
+func infisicalIdentity() (string, error) {
 	identity := os.Getenv("INFISICAL_IDENTITY_ID")
 	if identity == "" {
-		return nil, errors.New("set INFISICAL_IDENTITY_ID to the ID of ESO's machine identity (Infisical > Organization > Access Control > Identities)")
+		return "", errors.New("set INFISICAL_IDENTITY_ID to the ID of ESO's machine identity (Infisical > Organization > Access Control > Identities)")
+	}
+	return identity, nil
+}
+
+// openInfisicalSetup reads the cluster's keys through the kubeconfig KUBECONFIG already names, so a tunnel must be open.
+func openInfisicalSetup() (*infisicalSetup, error) {
+	identity, err := infisicalIdentity()
+	if err != nil {
+		return nil, err
 	}
 	if err := requireCmd("kubectl", "infisical"); err != nil {
 		return nil, err
 	}
 	_, api, err := infisicalProject()
 	if err != nil {
-		return nil, err
-	}
-	if _, err := writeKubeconfig(o); err != nil {
 		return nil, err
 	}
 	keys, err := clusterSigningKeys()
@@ -297,6 +303,23 @@ func openInfisicalSetup(o opts) (*infisicalSetup, error) {
 		return nil, err
 	}
 	return &infisicalSetup{inf: inf, identity: identity, keys: keys}, nil
+}
+
+// openInfisicalSetupOnTunnel is openInfisicalSetup for a command that has no tunnel yet. The caller defers the close.
+func openInfisicalSetupOnTunnel(o opts) (*infisicalSetup, func(), error) {
+	if _, err := infisicalIdentity(); err != nil {
+		return nil, nil, err
+	}
+	_, closeCluster, err := openCluster(o)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := openInfisicalSetup()
+	if err != nil {
+		closeCluster()
+		return nil, nil, err
+	}
+	return s, closeCluster, nil
 }
 
 // registerKeys points the identity's JWT Auth at the cluster's current keys,
@@ -321,10 +344,11 @@ func cmdInfisicalKeys(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	s, err := openInfisicalSetup(o)
+	s, closeCluster, err := openInfisicalSetupOnTunnel(o)
 	if err != nil {
 		return err
 	}
+	defer closeCluster()
 	return s.registerKeys(o)
 }
 
@@ -352,10 +376,11 @@ func cmdInfisicalJWTCheck(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	s, err := openInfisicalSetup(o)
+	s, closeCluster, err := openInfisicalSetupOnTunnel(o)
 	if err != nil {
 		return err
 	}
+	defer closeCluster()
 	if err := createNamespaces(esoNamespace); err != nil {
 		return err
 	}
