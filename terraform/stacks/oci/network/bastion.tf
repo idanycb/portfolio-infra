@@ -1,16 +1,18 @@
 resource "oci_bastion_bastion" "this" {
-  bastion_type               = "STANDARD"
-  compartment_id             = local.compartment_ids.network
-  name                       = "${local.prefix}bastion"
-  target_subnet_id           = module.network.provisioned_subnet_ids["management"].id
-  max_session_ttl_in_seconds = 10800
-  freeform_tags              = local.tags
+  bastion_type                 = "STANDARD"
+  compartment_id               = local.compartment_ids.network
+  name                         = "${local.prefix}bastion"
+  target_subnet_id             = module.network.provisioned_subnet_ids["management"].id
+  max_session_ttl_in_seconds   = 10800
+  client_cidr_block_allow_list = ["192.0.2.1/32"]
+  freeform_tags                = local.tags
 
   # Bastion requires the service gateway route, which the module attaches after subnet creation.
   depends_on = [module.network]
 
-  # Terraform never sets the client allowlist. `infra tunnel` replaces it with the laptop's
-  # current public IPv4 /32 before each session.
+  # OCI rejects an empty allowlist, so the Bastion starts with TEST-NET-1 (RFC 5737), an address no
+  # client can come from. Terraform never changes it afterwards: `infra tunnel` replaces it with the
+  # laptop's current public IPv4 /32 before each session.
   lifecycle {
     ignore_changes = [client_cidr_block_allow_list]
   }
