@@ -41,7 +41,7 @@ resource "oci_limits_quota" "tunnel_free" {
 resource "oci_limits_quota" "tunnel_functions" {
   compartment_id = var.tenancy_ocid
   name           = "${local.tunnel_compartment}-functions-free"
-  description    = "Caps the ${local.tunnel_compartment} and ${local.tunnel_delivery_compartment} compartments at one function each, with no provisioned concurrency."
+  description    = "Caps the ${local.tunnel_compartment} and ${local.tunnel_delivery_compartment} compartments at one function app and one function each."
   freeform_tags  = var.freeform_tags
 
   statements = [
@@ -49,8 +49,6 @@ resource "oci_limits_quota" "tunnel_functions" {
     "set faas quota application-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
     "set faas quota function-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
     "set faas quota function-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
-    "zero faas quota provisioned-concurrency-mb in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
-    "zero faas quota provisioned-concurrency-mb in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
   ]
 
   depends_on = [module.compartments]
