@@ -22,13 +22,21 @@ import (
 // Infisical's JWT Auth checks offline against the cluster's public signing
 // keys. No Infisical credential is stored anywhere: the refresher copies the
 // kubelet-issued 10-minute token into the infisical-auth Secret, and Infisical
-// only trusts tokens for that service account, with audience infisical.
+// only trusts tokens for that service account.
+//
+// The token carries audience infisical, but Infisical does not check it: its JWT Auth
+// answers HTTP 500 to any token whose aud is a list when an audience is bound, and
+// Kubernetes always writes aud as a list (https://github.com/Infisical/infisical/issues/7462).
+// Until that is fixed, bindAudience stays false. Every other token for this service
+// account lives 10 minutes in the same pod, so the gap gives nothing a thief of that
+// pod did not already have.
 
 const (
 	infisicalAuthSecret = "infisical-auth"
 	esoNamespace        = "external-secrets"
 	refresherSA         = "infisical-jwt-refresher"
 	jwtAudience         = "infisical"
+	bindAudience        = false    // true once Infisical#7462 is fixed; see the comment above
 	accessTokenTTL      = 120      // seconds. ESO logs in on every sync and revokes the token when done, so nothing needs longer.
 	maxTokenSeconds     = 600 + 60 // the projected token's expirationSeconds, plus clock slack
 )
@@ -150,12 +158,20 @@ func desiredJWTAuth(keys signingKeys) jwtAuthConfig {
 		ConfigurationType: "static",
 		PublicKeys:        keys.PEMs,
 		BoundIssuer:       keys.Issuer,
-		BoundAudiences:    jwtAudience,
+		BoundAudiences:    boundAudiences(),
 		BoundSubject:      refresherSubject,
 		BoundClaims:       map[string]string{},
 		AccessTokenTTL:    accessTokenTTL,
 		AccessTokenMaxTTL: accessTokenTTL,
 	}
+}
+
+// boundAudiences is the audience Infisical binds: jwtAudience, or none while bindAudience is off.
+func boundAudiences() string {
+	if bindAudience {
+		return jwtAudience
+	}
+	return ""
 }
 
 func jwtAuthPath(identity string) string {
@@ -337,7 +353,7 @@ func (s *infisicalSetup) registerKeys(o opts) error {
 	if err := s.inf.configureJWTAuth(s.identity, desiredJWTAuth(s.keys)); err != nil {
 		return err
 	}
-	okf("Infisical trusts %s tokens for %s with audience %s (keys %s).", s.keys.Issuer, refresherSubject, jwtAudience, strings.Join(s.keys.Kids, ", "))
+	okf("Infisical trusts %s tokens for %s with audience %q (keys %s).", s.keys.Issuer, refresherSubject, boundAudiences(), strings.Join(s.keys.Kids, ", "))
 	return nil
 }
 
@@ -368,6 +384,9 @@ func (s *infisicalSetup) keysRegistered() result {
 		return fail("identity " + s.identity + " has no JWT Auth. Run: infra cluster-keys")
 	case !samePEMs(reg.PublicKeys, s.keys.PEMs) || reg.BoundIssuer != s.keys.Issuer:
 		return fail("Infisical's keys or issuer differ from the cluster's (OKE rotated its signing key?). Run: infra cluster-keys")
+	case reg.BoundAudiences != boundAudiences() || reg.BoundSubject != refresherSubject:
+		return fail(fmt.Sprintf("Infisical binds audience %q and subject %q, not %q and %q. Run: infra cluster-keys",
+			reg.BoundAudiences, reg.BoundSubject, boundAudiences(), refresherSubject))
 	case reg.AccessTokenTTL != accessTokenTTL || reg.AccessTokenMaxTTL != accessTokenTTL || reg.AccessTokenNumUsesLimit != 0:
 		return fail(fmt.Sprintf("Infisical's access token settings (TTL %ds, max TTL %ds, use limit %d) differ from %ds, %ds, no limit. Run: infra cluster-keys",
 			reg.AccessTokenTTL, reg.AccessTokenMaxTTL, reg.AccessTokenNumUsesLimit, accessTokenTTL, accessTokenTTL))
@@ -459,7 +478,11 @@ func cmdInfisicalJWTCheck(o opts) error {
 			return refusal(err)
 		}
 	}
-	c.check("login: a token with another audience is refused", refused(refresherSA, "kubernetes-not-infisical"))
+	if bindAudience {
+		c.check("login: a token with another audience is refused", refused(refresherSA, "kubernetes-not-infisical"))
+	} else {
+		infof("Not checked: a token with another audience is refused. Infisical binds no audience until https://github.com/Infisical/infisical/issues/7462 is fixed.")
+	}
 	c.check("login: a token for another service account is refused", refused("default", jwtAudience))
 
 	fmt.Printf("\n%d passed, %d failed\n", c.passed, c.failed)

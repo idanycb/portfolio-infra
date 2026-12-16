@@ -71,7 +71,8 @@ func TestDecodeJWTReadsKidAndClaims(t *testing.T) {
 func fakeInfisical(t *testing.T, configured bool) (*infisical, *[]string, *map[string]any) {
 	t.Helper()
 	return fakeInfisicalWith(t, configured, map[string]any{
-		"publicKeys": []string{"OLD"}, "boundIssuer": "i", "accessTokenTTL": 120, "accessTokenMaxTTL": 120, "accessTokenNumUsesLimit": 0,
+		"publicKeys": []string{"OLD"}, "boundIssuer": "i", "boundAudiences": "", "boundSubject": refresherSubject,
+		"accessTokenTTL": 120, "accessTokenMaxTTL": 120, "accessTokenNumUsesLimit": 0,
 	})
 }
 
@@ -109,7 +110,7 @@ func fakeInfisicalWith(t *testing.T, configured bool, registered map[string]any)
 	return &infisical{api: srv.URL, token: "user-token", client: srv.Client()}, &calls, &body
 }
 
-func TestJWTAuthIsBoundToTheRefresherAndAudienceWithShortTokens(t *testing.T) {
+func TestJWTAuthIsBoundToTheRefresherWithShortTokensAndNoAudience(t *testing.T) {
 	inf, calls, body := fakeInfisical(t, false)
 	keys := signingKeys{Issuer: "https://issuer", Kids: []string{"r1"}, PEMs: []string{"PEM1"}}
 	if err := inf.configureJWTAuth("id-1", desiredJWTAuth(keys)); err != nil {
@@ -120,7 +121,7 @@ func TestJWTAuthIsBoundToTheRefresherAndAudienceWithShortTokens(t *testing.T) {
 	}
 	b := *body
 	want := map[string]any{
-		"configurationType": "static", "boundIssuer": "https://issuer", "boundAudiences": "infisical",
+		"configurationType": "static", "boundIssuer": "https://issuer", "boundAudiences": "",
 		"boundSubject":   "system:serviceaccount:external-secrets:infisical-jwt-refresher",
 		"accessTokenTTL": float64(120), "accessTokenMaxTTL": float64(120), "accessTokenNumUsesLimit": float64(0),
 	}
@@ -161,9 +162,9 @@ func TestDriftCheckFlagsRotatedKeys(t *testing.T) {
 
 func TestDriftCheckFlagsAccessTokenSettings(t *testing.T) {
 	for name, reg := range map[string]map[string]any{
-		"old 30-minute TTL":   {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "accessTokenTTL": 1800, "accessTokenMaxTTL": 1800},
-		"long max TTL":        {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "accessTokenTTL": 120, "accessTokenMaxTTL": 1800},
-		"a limited use count": {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "accessTokenTTL": 120, "accessTokenMaxTTL": 120, "accessTokenNumUsesLimit": 5},
+		"old 30-minute TTL":   {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "boundSubject": refresherSubject, "accessTokenTTL": 1800, "accessTokenMaxTTL": 1800},
+		"long max TTL":        {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "boundSubject": refresherSubject, "accessTokenTTL": 120, "accessTokenMaxTTL": 1800},
+		"a limited use count": {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "boundSubject": refresherSubject, "accessTokenTTL": 120, "accessTokenMaxTTL": 120, "accessTokenNumUsesLimit": 5},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inf, _, _ := fakeInfisicalWith(t, true, reg)
@@ -202,6 +203,34 @@ func TestOnlyA401Or403CountsAsARefusal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if r := refusal(tc.err); r.ok != tc.ok {
 				t.Errorf("refusal(%v).ok = %v, want %v", tc.err, r.ok, tc.ok)
+			}
+		})
+	}
+}
+
+// Infisical#7462: a bound audience makes every Kubernetes token login answer HTTP 500, so a
+// config that binds one again (or binds another subject) must show up as drift.
+func TestDriftCheckFlagsABoundAudienceOrAnotherSubject(t *testing.T) {
+	base := func() map[string]any {
+		return map[string]any{"publicKeys": []string{"OLD"}, "boundIssuer": "i", "boundAudiences": "", "boundSubject": refresherSubject,
+			"accessTokenTTL": 120, "accessTokenMaxTTL": 120}
+	}
+	keys := signingKeys{Issuer: "i", Kids: []string{"k"}, PEMs: []string{"OLD"}}
+	inf, _, _ := fakeInfisicalWith(t, true, base())
+	if r := (&infisicalSetup{inf: inf, identity: "id-1", keys: keys}).keysRegistered(); !r.ok {
+		t.Fatalf("the intended config was flagged: %v", r.lines)
+	}
+	for name, change := range map[string][2]string{
+		"audience bound again": {"boundAudiences", "infisical"},
+		"another subject":      {"boundSubject", "system:serviceaccount:external-secrets:default"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := base()
+			reg[change[0]] = change[1]
+			inf, _, _ := fakeInfisicalWith(t, true, reg)
+			r := (&infisicalSetup{inf: inf, identity: "id-1", keys: keys}).keysRegistered()
+			if r.ok || !strings.Contains(strings.Join(r.lines, "\n"), "infra cluster-keys") {
+				t.Errorf("not flagged: %+v", r)
 			}
 		})
 	}
