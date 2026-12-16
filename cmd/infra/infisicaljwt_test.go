@@ -68,6 +68,14 @@ func TestDecodeJWTReadsKidAndClaims(t *testing.T) {
 // fakeInfisical records JWT Auth calls; configured says whether the identity already has JWT Auth.
 func fakeInfisical(t *testing.T, configured bool) (*infisical, *[]string, *map[string]any) {
 	t.Helper()
+	return fakeInfisicalWith(t, configured, map[string]any{
+		"publicKeys": []string{"OLD"}, "boundIssuer": "i", "accessTokenTTL": 120, "accessTokenMaxTTL": 120, "accessTokenNumUsesLimit": 0,
+	})
+}
+
+// fakeInfisicalWith is fakeInfisical with the JWT Auth config the identity already has.
+func fakeInfisicalWith(t *testing.T, configured bool, registered map[string]any) (*infisical, *[]string, *map[string]any) {
+	t.Helper()
 	var calls []string
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +88,7 @@ func fakeInfisical(t *testing.T, configured bool) (*infisical, *[]string, *map[s
 		case r.Method == http.MethodGet && !configured:
 			http.Error(w, `{"message":"not found"}`, 404)
 		case r.Method == http.MethodGet:
-			json.NewEncoder(w).Encode(map[string]any{"identityJwtAuth": map[string]any{"publicKeys": []string{"OLD"}, "boundIssuer": "i"}})
+			json.NewEncoder(w).Encode(map[string]any{"identityJwtAuth": registered})
 		case r.URL.Path == "/api/v1/auth/jwt-auth/login":
 			b, _ := io.ReadAll(r.Body)
 			json.Unmarshal(b, &body)
@@ -88,7 +96,7 @@ func fakeInfisical(t *testing.T, configured bool) (*infisical, *[]string, *map[s
 				http.Error(w, `{"message":"invalid jwt"}`, 401)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"accessToken": "at", "expiresIn": 1800, "accessTokenMaxTTL": 1800, "tokenType": "Bearer"})
+			json.NewEncoder(w).Encode(map[string]any{"accessToken": "at", "expiresIn": 120, "accessTokenMaxTTL": 120, "tokenType": "Bearer"})
 		default:
 			b, _ := io.ReadAll(r.Body)
 			json.Unmarshal(b, &body)
@@ -99,10 +107,10 @@ func fakeInfisical(t *testing.T, configured bool) (*infisical, *[]string, *map[s
 	return &infisical{api: srv.URL, token: "user-token", client: srv.Client()}, &calls, &body
 }
 
-func TestJWTAuthIsBoundToTheRefresherAudienceAndNATIP(t *testing.T) {
+func TestJWTAuthIsBoundToTheRefresherAndAudienceWithShortTokens(t *testing.T) {
 	inf, calls, body := fakeInfisical(t, false)
 	keys := signingKeys{Issuer: "https://issuer", Kids: []string{"r1"}, PEMs: []string{"PEM1"}}
-	if err := inf.configureJWTAuth("id-1", desiredJWTAuth(keys, "203.0.113.7")); err != nil {
+	if err := inf.configureJWTAuth("id-1", desiredJWTAuth(keys)); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(*calls, ", "); got != "GET /api/v1/auth/jwt-auth/identities/id-1, POST /api/v1/auth/jwt-auth/identities/id-1" {
@@ -112,15 +120,15 @@ func TestJWTAuthIsBoundToTheRefresherAudienceAndNATIP(t *testing.T) {
 	want := map[string]any{
 		"configurationType": "static", "boundIssuer": "https://issuer", "boundAudiences": "infisical",
 		"boundSubject":   "system:serviceaccount:external-secrets:infisical-jwt-refresher",
-		"accessTokenTTL": float64(1800), "accessTokenMaxTTL": float64(1800),
+		"accessTokenTTL": float64(120), "accessTokenMaxTTL": float64(120), "accessTokenNumUsesLimit": float64(0),
 	}
 	for k, v := range want {
 		if b[k] != v {
 			t.Errorf("%s = %v, want %v", k, b[k], v)
 		}
 	}
-	if ips, _ := json.Marshal(b["accessTokenTrustedIps"]); string(ips) != `[{"ipAddress":"203.0.113.7/32"}]` {
-		t.Errorf("trusted IPs = %s", ips)
+	if _, ok := b["accessTokenTrustedIps"]; ok {
+		t.Errorf("accessTokenTrustedIps was sent: the free plan rejects IP pinning, got %v", b["accessTokenTrustedIps"])
 	}
 	if pk, _ := json.Marshal(b["publicKeys"]); string(pk) != `["PEM1"]` {
 		t.Errorf("publicKeys = %s", pk)
@@ -129,7 +137,7 @@ func TestJWTAuthIsBoundToTheRefresherAudienceAndNATIP(t *testing.T) {
 
 func TestReconfiguringUpdatesInPlace(t *testing.T) {
 	inf, calls, _ := fakeInfisical(t, true)
-	if err := inf.configureJWTAuth("id-1", desiredJWTAuth(signingKeys{Issuer: "i", PEMs: []string{"NEW"}}, "")); err != nil {
+	if err := inf.configureJWTAuth("id-1", desiredJWTAuth(signingKeys{Issuer: "i", PEMs: []string{"NEW"}})); err != nil {
 		t.Fatal(err)
 	}
 	if got := (*calls)[len(*calls)-1]; got != "PATCH /api/v1/auth/jwt-auth/identities/id-1" {
@@ -149,10 +157,26 @@ func TestDriftCheckFlagsRotatedKeys(t *testing.T) {
 	}
 }
 
+func TestDriftCheckFlagsAccessTokenSettings(t *testing.T) {
+	for name, reg := range map[string]map[string]any{
+		"old 30-minute TTL":   {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "accessTokenTTL": 1800, "accessTokenMaxTTL": 1800},
+		"long max TTL":        {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "accessTokenTTL": 120, "accessTokenMaxTTL": 1800},
+		"a limited use count": {"publicKeys": []string{"OLD"}, "boundIssuer": "i", "accessTokenTTL": 120, "accessTokenMaxTTL": 120, "accessTokenNumUsesLimit": 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inf, _, _ := fakeInfisicalWith(t, true, reg)
+			s := &infisicalSetup{inf: inf, identity: "id-1", keys: signingKeys{Issuer: "i", Kids: []string{"k"}, PEMs: []string{"OLD"}}}
+			if r := s.keysRegistered(); r.ok || !strings.Contains(strings.Join(r.lines, "\n"), "infra cluster-keys") {
+				t.Errorf("drift not flagged: %+v", r)
+			}
+		})
+	}
+}
+
 func TestLoginReportsLifetimeButNotTheToken(t *testing.T) {
 	inf, _, _ := fakeInfisical(t, true)
 	ttl, err := inf.jwtLogin("id-1", "good")
-	if err != nil || ttl.Seconds() != 1800 {
+	if err != nil || ttl.Seconds() != 120 {
 		t.Fatalf("ttl %v err %v", ttl, err)
 	}
 	if _, err := inf.jwtLogin("id-1", "bad"); err == nil || !strings.Contains(err.Error(), "invalid jwt") {

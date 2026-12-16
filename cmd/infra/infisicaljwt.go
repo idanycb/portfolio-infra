@@ -29,7 +29,7 @@ const (
 	esoNamespace        = "external-secrets"
 	refresherSA         = "infisical-jwt-refresher"
 	jwtAudience         = "infisical"
-	accessTokenTTL      = 1800
+	accessTokenTTL      = 120      // seconds. ESO logs in on every sync and revokes the token when done, so nothing needs longer.
 	maxTokenSeconds     = 600 + 60 // the projected token's expirationSeconds, plus clock slack
 )
 
@@ -139,15 +139,14 @@ type jwtAuthConfig struct {
 	BoundClaims       map[string]string `json:"boundClaims"`
 	AccessTokenTTL    int               `json:"accessTokenTTL"`
 	AccessTokenMaxTTL int               `json:"accessTokenMaxTTL"`
-	TrustedIPs        []trustedIP       `json:"accessTokenTrustedIps,omitempty"`
+	// AccessTokenNumUsesLimit 0 means unlimited uses within the TTL. A token is used on every call of a sync.
+	AccessTokenNumUsesLimit int `json:"accessTokenNumUsesLimit"`
 }
 
-type trustedIP struct {
-	IPAddress string `json:"ipAddress"`
-}
-
-func desiredJWTAuth(keys signingKeys, natIP string) jwtAuthConfig {
-	c := jwtAuthConfig{
+// desiredJWTAuth sets no accessTokenTrustedIps: IP pinning is a paid Infisical feature and the free plan
+// rejects the request ("Failed to add IP access range to access token due to plan restriction").
+func desiredJWTAuth(keys signingKeys) jwtAuthConfig {
+	return jwtAuthConfig{
 		ConfigurationType: "static",
 		PublicKeys:        keys.PEMs,
 		BoundIssuer:       keys.Issuer,
@@ -157,10 +156,6 @@ func desiredJWTAuth(keys signingKeys, natIP string) jwtAuthConfig {
 		AccessTokenTTL:    accessTokenTTL,
 		AccessTokenMaxTTL: accessTokenTTL,
 	}
-	if natIP != "" {
-		c.TrustedIPs = []trustedIP{{natIP + "/32"}}
-	}
-	return c
 }
 
 func jwtAuthPath(identity string) string {
@@ -314,17 +309,10 @@ func openInfisicalSetupOnTunnel(o opts, choose bool) (*infisicalSetup, func(), e
 }
 
 // registerKeys points the identity's JWT Auth at the cluster's current keys,
-// bound to the refresher's service account and the NAT gateway's IP.
+// bound to the refresher's service account, with 2-minute access tokens.
 func (s *infisicalSetup) registerKeys(o opts) error {
-	natIP := ""
-	if outs, err := stackOutputs(o, "network"); err == nil {
-		natIP, _ = outputString(outs, "nat_gateway_public_ip")
-	}
-	if natIP == "" {
-		warnf("No nat_gateway_public_ip from the network stack; access tokens will not be bound to an IP.")
-	}
 	logf("Registering %d cluster signing key(s) on identity %s (issuer %s)", len(s.keys.PEMs), s.identity, s.keys.Issuer)
-	if err := s.inf.configureJWTAuth(s.identity, desiredJWTAuth(s.keys, natIP)); err != nil {
+	if err := s.inf.configureJWTAuth(s.identity, desiredJWTAuth(s.keys)); err != nil {
 		return err
 	}
 	okf("Infisical trusts %s tokens for %s with audience %s (keys %s).", s.keys.Issuer, refresherSubject, jwtAudience, strings.Join(s.keys.Kids, ", "))
@@ -358,6 +346,9 @@ func (s *infisicalSetup) keysRegistered() result {
 		return fail("identity " + s.identity + " has no JWT Auth. Run: infra cluster-keys")
 	case !samePEMs(reg.PublicKeys, s.keys.PEMs) || reg.BoundIssuer != s.keys.Issuer:
 		return fail("Infisical's keys or issuer differ from the cluster's (OKE rotated its signing key?). Run: infra cluster-keys")
+	case reg.AccessTokenTTL != accessTokenTTL || reg.AccessTokenMaxTTL != accessTokenTTL || reg.AccessTokenNumUsesLimit != 0:
+		return fail(fmt.Sprintf("Infisical's access token settings (TTL %ds, max TTL %ds, use limit %d) differ from %ds, %ds, no limit. Run: infra cluster-keys",
+			reg.AccessTokenTTL, reg.AccessTokenMaxTTL, reg.AccessTokenNumUsesLimit, accessTokenTTL, accessTokenTTL))
 	}
 	return pass(fmt.Sprintf("Infisical trusts the cluster's %d key(s): %s", len(s.keys.Kids), strings.Join(s.keys.Kids, ", ")))
 }

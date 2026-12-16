@@ -39,7 +39,7 @@ output "nat_gateway_id" {
 }
 
 output "nat_gateway_public_ip" {
-  description = "Public IPv4 of the NAT Gateway, the cluster's only way out. Infisical trusted IP."
+  description = "Public IPv4 of the NAT Gateway, the cluster's only way out. The tunnel-token stack hands it to tunnel-rotate as the one IP legitimate tunnel connectors come from."
   value       = module.network.provisioned_networking_resources.nat_gateways["NATGW"].nat_ip
 }
 
