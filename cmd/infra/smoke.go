@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -27,8 +26,10 @@ import (
 
 const (
 	echoMarker = "Name: echo-smoke"
-	cfAPI      = "https://api.cloudflare.com/client/v4"
 	probeImage = "docker.io/curlimages/curl:8.24.0"
+
+	// The temporary Access app and service token share this name, so a leftover is found by name.
+	smokeName = "smoke-echo-temporary"
 )
 
 // result is a check's outcome: evidence lines on PASS, detail lines on FAIL.
@@ -48,18 +49,19 @@ type smoke struct {
 	cleanups []func() error
 	once     sync.Once
 
-	// public path state
-	cf                     *cloudflareAPI
-	host, accountID, zone  string
-	accessID, accessSecret string
-	dnsID, appID           string
+	// public path state: the IDs of what this run created, cleared once deleted
+	cf                     cfCLI
+	host                   string
+	zoneID                 string
+	accessID, accessSecret string // the service token's client ID and secret; the secret is never printed
+	tokenID, appID, dnsID  string
 }
 
 func cmdSmoke(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	if err := requireCmd("kubectl", "ssh", "ssh-keygen", "oci"); err != nil {
+	if err := requireCmd("kubectl", "ssh", "ssh-keygen", "oci", "cf"); err != nil {
 		return err
 	}
 	wait := 600 * time.Second
@@ -135,13 +137,21 @@ func (s *smoke) check(label string, fn func() result) bool {
 func (s *smoke) report(label string, r result) {
 	if r.ok {
 		s.passed++
+	} else {
+		s.failed++
+	}
+	printCheck(label, r)
+}
+
+// printCheck prints PASS with its evidence dimmed, or FAIL with its details.
+func printCheck(label string, r result) {
+	if r.ok {
 		fmt.Printf("%sPASS%s  %s\n", cGreen, cReset, label)
 		for _, l := range r.lines {
 			fmt.Printf("      %s%s%s\n", cDim, l, cReset)
 		}
 		return
 	}
-	s.failed++
 	fmt.Printf("%sFAIL%s  %s\n", cRed, cReset, label)
 	for _, l := range r.lines {
 		fmt.Printf("      %s\n", l)
@@ -449,83 +459,37 @@ spec:
 
 // 4. public path
 
-type cloudflareAPI struct {
-	token  string
-	client *http.Client
+// cfRow is the part of a cf list entry that stale cleanup needs.
+type cfRow struct{ ID, Name, Domain string }
+
+func (s *smoke) rows(args ...string) ([]cfRow, error) {
+	var rows []cfRow
+	err := s.cf.decode(&rows, args...)
+	return rows, err
 }
 
-type cfResponse struct {
-	Success bool            `json:"success"`
-	Errors  json.RawMessage `json:"errors"`
-	Result  json.RawMessage `json:"result"`
-}
-
-func (c *cloudflareAPI) call(method, path string, body any) (cfResponse, error) {
-	var r io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		r = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(method, cfAPI+path, r)
-	if err != nil {
-		return cfResponse{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return cfResponse{}, err
-	}
-	defer resp.Body.Close()
-	var out cfResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return out, fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)
-	}
-	if !out.Success {
-		return out, fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, out.Errors)
-	}
-	return out, nil
-}
-
-func (c *cloudflareAPI) ids(path string, keep func(domain string) bool) ([]string, error) {
-	res, err := c.call(http.MethodGet, path, nil)
-	if err != nil {
-		return nil, err
-	}
-	var list []struct{ ID, Domain string }
-	if err := json.Unmarshal(res.Result, &list); err != nil {
-		return nil, err
-	}
-	var ids []string
-	for _, x := range list {
-		if keep == nil || keep(x.Domain) {
-			ids = append(ids, x.ID)
-		}
-	}
-	return ids, nil
-}
-
+// deletePublicResources removes DNS first, so the hostname stops resolving, then the Access app and its token.
 func (s *smoke) deletePublicResources() error {
-	if s.cf == nil {
-		return nil
-	}
 	var errs []error
-	if s.dnsID != "" {
-		if _, err := s.cf.call(http.MethodDelete, "/zones/"+s.zone+"/dns_records/"+s.dnsID, nil); err != nil {
-			errs = append(errs, err)
-		} else {
-			s.dnsID = ""
+	for _, d := range []struct {
+		id   *string
+		args []string
+	}{
+		{&s.dnsID, []string{"dns", "records", "delete", s.dnsID, "--zone", s.zoneID, "--force"}},
+		{&s.appID, []string{"zero-trust", "access", "applications", "delete", s.appID, "--force"}},
+		{&s.tokenID, []string{"zero-trust", "access", "service-tokens", "delete", s.tokenID, "--force"}},
+	} {
+		if *d.id == "" {
+			continue
 		}
-	}
-	if s.appID != "" {
-		if _, err := s.cf.call(http.MethodDelete, "/accounts/"+s.accountID+"/access/apps/"+s.appID, nil); err != nil {
+		if _, err := s.cf.run(d.args...); err != nil {
 			errs = append(errs, err)
 		} else {
-			s.appID = ""
+			*d.id = ""
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		warnf("Could not delete the temporary DNS record or Access app for %s; remove them in the Cloudflare dashboard.", s.host)
+		warnf("Could not delete the temporary DNS record, Access app or service token for %s; remove them in the Cloudflare dashboard.", s.host)
 		return err
 	}
 	return nil
@@ -533,82 +497,96 @@ func (s *smoke) deletePublicResources() error {
 
 // removeStalePublicResources deletes leftovers of an interrupted run, which would keep the hostname public.
 func (s *smoke) removeStalePublicResources() error {
-	dns, err := s.cf.ids("/zones/"+s.zone+"/dns_records?name="+url.QueryEscape(s.host), nil)
+	records, err := s.rows("dns", "records", "list", "--zone", s.zoneID, "--name", s.host)
 	if err != nil {
 		return err
 	}
-	for _, id := range dns {
-		if _, err := s.cf.call(http.MethodDelete, "/zones/"+s.zone+"/dns_records/"+id, nil); err != nil {
+	apps, err := s.rows("zero-trust", "access", "applications", "list", "--per-page", "100")
+	if err != nil {
+		return err
+	}
+	tokens, err := s.rows("zero-trust", "access", "service-tokens", "list", "--per-page", "100")
+	if err != nil {
+		return err
+	}
+	for _, r := range records {
+		if _, err := s.cf.run("dns", "records", "delete", r.ID, "--zone", s.zoneID, "--force"); err != nil {
 			return err
 		}
 	}
-	apps, err := s.cf.ids("/accounts/"+s.accountID+"/access/apps?per_page=100", func(d string) bool { return d == s.host })
-	if err != nil {
-		return err
+	for _, a := range apps {
+		if a.Domain == s.host {
+			if _, err := s.cf.run("zero-trust", "access", "applications", "delete", a.ID, "--force"); err != nil {
+				return err
+			}
+		}
 	}
-	for _, id := range apps {
-		if _, err := s.cf.call(http.MethodDelete, "/accounts/"+s.accountID+"/access/apps/"+id, nil); err != nil {
-			return err
+	for _, t := range tokens {
+		if t.Name == smokeName {
+			if _, err := s.cf.run("zero-trust", "access", "service-tokens", "delete", t.ID, "--force"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
 func (s *smoke) publicSetup() result {
-	token := os.Getenv("CLOUDFLARE_API_TOKEN")
-	if token == "" {
-		return fail("set CLOUDFLARE_API_TOKEN (DNS Edit on the zone, Access: Apps and Policies Edit on the account)")
-	}
-	outs, err := stackOutputs(s.o, "cloudflare")
+	f, err := cloudflareFoundation()
 	if err != nil {
-		return errLines("could not read the cloudflare stack outputs:", err)
+		return errLines("could not look up the zone and tunnel from cloudflare.yaml (cf auth login? infra cloudflare-apply?):", err)
 	}
-	vals := map[string]string{}
-	for _, k := range []string{"account_id", "zone_id", "tunnel_cname", "zone_name", "smoke_service_token_id", "smoke_client_id", "smoke_client_secret"} {
-		v, err := outputString(outs, k)
-		if err != nil {
-			return fail("the cloudflare stack outputs lack account_id, zone_id, tunnel_cname, zone_name or the smoke_* values")
-		}
-		vals[k] = v
-	}
-	s.accountID, s.zone = vals["account_id"], vals["zone_id"]
-	s.accessID, s.accessSecret = vals["smoke_client_id"], vals["smoke_client_secret"]
-	s.host = "echo-smoke." + vals["zone_name"]
+	s.cf, s.zoneID = cfCLI{accountID: f.AccountID}, f.ZoneID
+	s.host = "echo-smoke." + f.ZoneName
 	route, _ := os.ReadFile(filepath.Join(k8sDir, "workloads", "echo", "httproute.yaml"))
 	if !hasLine(string(route), "    - "+s.host) {
 		return fail(s.host + " is not the HTTPRoute host in kubernetes/workloads/echo/httproute.yaml")
 	}
-	s.cf = &cloudflareAPI{token: token, client: &http.Client{Timeout: 30 * time.Second}}
 	s.addCleanup(s.deletePublicResources)
 	if err := s.removeStalePublicResources(); err != nil {
-		return fail("could not clean up leftovers: " + err.Error())
+		return errLines("could not clean up leftovers:", err)
+	}
+
+	// The token expires on its own if cleanup ever fails.
+	var token struct {
+		ID           string `json:"id"`
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	if err := s.cf.decode(&token, "zero-trust", "access", "service-tokens", "create", "--body", jsonString(map[string]string{"name": smokeName, "duration": "2h"})); err != nil {
+		return errLines("creating the service token failed:", err)
+	}
+	s.tokenID, s.accessID, s.accessSecret = token.ID, token.ClientID, token.ClientSecret
+	if s.tokenID == "" || s.accessID == "" || s.accessSecret == "" {
+		return fail("cf returned a service token without id, client_id or client_secret")
 	}
 
 	// Access first, so the hostname is never reachable without it.
-	app, err := s.cf.call(http.MethodPost, "/accounts/"+s.accountID+"/access/apps", map[string]any{
-		"name": "smoke-echo-temporary", "type": "self_hosted", "domain": s.host, "session_duration": "30m",
+	var app struct{ ID string }
+	if err := s.cf.decode(&app, "zero-trust", "access", "applications", "create", "--body", jsonString(map[string]any{
+		"name": smokeName, "type": "self_hosted", "domain": s.host, "session_duration": "30m",
 		"policies": []any{map[string]any{
-			"name": "portfolio-smoke service token", "decision": "non_identity",
-			"include": []any{map[string]any{"service_token": map[string]string{"token_id": vals["smoke_service_token_id"]}}},
+			"name": "smoke service token", "decision": "non_identity",
+			"include": []any{map[string]any{"service_token": map[string]string{"token_id": s.tokenID}}},
 		}},
-	})
-	if err != nil {
-		return fail("creating the Access app failed: " + err.Error())
+	})); err != nil {
+		return errLines("creating the Access app failed:", err)
 	}
-	var created struct{ ID string }
-	json.Unmarshal(app.Result, &created)
-	s.appID = created.ID
+	s.appID = app.ID
 
-	dns, err := s.cf.call(http.MethodPost, "/zones/"+s.zone+"/dns_records", map[string]any{
-		"type": "CNAME", "name": s.host, "content": vals["tunnel_cname"], "proxied": true, "ttl": 1, "comment": "temporary: infra smoke",
-	})
-	if err != nil {
-		return fail("creating the DNS record failed: " + err.Error())
-	}
 	var record struct{ ID string }
-	json.Unmarshal(dns.Result, &record)
+	if err := s.cf.decode(&record, "dns", "records", "create", "--zone", s.zoneID, "--body", jsonString(map[string]any{
+		"type": "CNAME", "name": s.host, "content": f.tunnelCNAME(), "proxied": true, "ttl": 1, "comment": "temporary: infra smoke",
+	})); err != nil {
+		return errLines("creating the DNS record failed:", err)
+	}
 	s.dnsID = record.ID
 	return pass()
+}
+
+func jsonString(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 // noRedirects matches curl without -L: an Access login redirect must not count as the app answering.
@@ -654,7 +632,7 @@ func (s *smoke) publicWithToken() result {
 	if err == nil {
 		last = fmt.Sprintf("%d %.200s", status, body)
 	}
-	return fail(fmt.Sprintf("https://%s/ with the portfolio-smoke service token never returned the echo app", s.host), "last response: "+last)
+	return fail(fmt.Sprintf("https://%s/ with the smoke service token never returned the echo app", s.host), "last response: "+last)
 }
 
 func (s *smoke) publicWithoutToken() result {

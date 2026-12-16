@@ -1,4 +1,4 @@
-# Argo CD manages itself. The chart pin below is the one `make cluster-bootstrap` installs first.
+# Argo CD manages itself. The chart pin below is the one `infra cluster-bootstrap` installs first.
 # prune stays off: pruning Argo CD's own resources is the one sync that can cut the branch it sits on.
 apiVersion: argoproj.io/v1alpha1
 kind: Application

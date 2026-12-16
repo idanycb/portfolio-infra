@@ -37,6 +37,7 @@ var (
 	bastionPoll   = 3 * time.Second
 	bastionWait   = 5 * time.Minute
 	renewRetryGap = 10 * time.Second
+	sshRetryDelay = 3 * time.Second
 )
 
 // bastionTunnel is one live port forward from 127.0.0.1:localPort to the OKE private endpoint through an OCI Bastion session.
@@ -230,6 +231,7 @@ func sessionHost(command, sessionID, region string) string {
 }
 
 // startSSH forwards 127.0.0.1:localPort to the target through the session and waits until the port accepts connections.
+// OCI reports a session ACTIVE before the Bastion host accepts its key (about 20 s later), so a publickey refusal is retried.
 func (t *bastionTunnel) startSSH() error {
 	known, err := filepath.Abs(filepath.Join(".cache", "bastion_known_hosts"))
 	if err != nil {
@@ -238,6 +240,19 @@ func (t *bastionTunnel) startSSH() error {
 	if err := os.MkdirAll(filepath.Dir(known), 0o700); err != nil {
 		return err
 	}
+	deadline := time.Now().Add(tunnelTimeout)
+	for {
+		err := t.launchSSH(known, deadline)
+		if err == nil || !errors.Is(err, errKeyNotYetAccepted) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(sshRetryDelay)
+	}
+}
+
+var errKeyNotYetAccepted = errors.New("the Bastion does not accept the session key yet")
+
+func (t *bastionTunnel) launchSSH(known string, deadline time.Time) error {
 	cmd := exec.Command("ssh", "-i", filepath.Join(t.keyDir, "key"), "-N",
 		"-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
 		"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+known,
@@ -255,11 +270,15 @@ func (t *bastionTunnel) startSSH() error {
 	go func() { cmd.Wait(); close(done) }()
 	t.ssh, t.sshLog, t.done = cmd, log, done
 
-	deadline := time.Now().Add(tunnelTimeout)
 	for {
 		select {
 		case <-done:
-			return fmt.Errorf("ssh to the Bastion exited before the tunnel came up: %s", strings.TrimSpace(log.String()))
+			t.ssh = nil
+			msg := strings.TrimSpace(log.String())
+			if strings.Contains(msg, "Permission denied (publickey)") {
+				return fmt.Errorf("%w: %s", errKeyNotYetAccepted, msg)
+			}
+			return fmt.Errorf("ssh to the Bastion exited before the tunnel came up: %s", msg)
 		default:
 		}
 		if c, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", t.localPort), time.Second); err == nil {

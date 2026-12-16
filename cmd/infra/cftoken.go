@@ -18,28 +18,11 @@ const (
 )
 
 // What the cloudflare-apps stack touches. No tunnel permission: the tunnel and
-// its wildcard route belong to the local cloudflare stack.
+// its ingress belong to cloudflare.yaml, applied from the laptop.
 var (
 	accountPermissions = []string{"Access: Apps and Policies Write"}
 	zonePermissions    = []string{"Zone Read", "DNS Write", "Zone WAF Write"}
 )
-
-// foundation is the cloudflare stack's public outputs.
-type foundation struct {
-	AccountID string `json:"account_id"`
-	ZoneID    string `json:"zone_id"`
-	ZoneName  string `json:"zone_name"`
-	TunnelID  string `json:"tunnel_id"`
-}
-
-// GitHub environment variables the workflow maps to the cloudflare-apps inputs.
-func (f foundation) variables() [][2]string {
-	return [][2]string{
-		{"CLOUDFLARE_ACCOUNT_ID", f.AccountID},
-		{"CLOUDFLARE_ZONE_ID", f.ZoneID},
-		{"CLOUDFLARE_TUNNEL_ID", f.TunnelID},
-	}
-}
 
 type permissionGroup struct {
 	ID   string `json:"id"`
@@ -66,23 +49,23 @@ type permissionRef struct {
 // the cloudflare-apps stack (DNS records, Access, WAF; never the tunnel),
 // stores it as the CLOUDFLARE_API_TOKEN secret of the GitHub "production"
 // environment with the account, zone and tunnel IDs as variables, then deletes
-// the tokens it replaced. Rerunning it rotates the token. It reads the IDs from
-// the locally applied cloudflare stack and uses the logged-in cf and gh CLIs.
+// the tokens it replaced. Rerunning it rotates the token. It looks the IDs up
+// from cloudflare.yaml and uses the logged-in cf and gh CLIs.
 func cmdCloudflareCIToken(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	return cloudflareCIToken(o.yes, func() (map[string]tfOutput, error) { return stackOutputs(o, "cloudflare") })
+	return cloudflareCIToken(o.yes, cloudflareFoundation)
 }
 
-func cloudflareCIToken(yes bool, cloudflareOutputs func() (map[string]tfOutput, error)) error {
+func cloudflareCIToken(yes bool, lookup func() (foundation, error)) error {
 	if inCI() {
 		return errors.New("refusing to run in CI: the token is created from the laptop")
 	}
 	if err := requireCmd("cf", "gh"); err != nil {
 		return err
 	}
-	f, err := readFoundation(cloudflareOutputs)
+	f, err := lookup()
 	if err != nil {
 		return err
 	}
@@ -164,23 +147,6 @@ func cloudflareCIToken(yes bool, cloudflareOutputs func() (map[string]tfOutput, 
 	return nil
 }
 
-// Only public outputs are decoded, so the tunnel token never passes through here.
-func readFoundation(cloudflareOutputs func() (map[string]tfOutput, error)) (foundation, error) {
-	var f foundation
-	all, err := cloudflareOutputs()
-	if err != nil {
-		return f, fmt.Errorf("read the cloudflare stack outputs (applied yet?): %w", err)
-	}
-	b, _ := json.Marshal(publicOutputs(all))
-	if err := json.Unmarshal(b, &f); err != nil {
-		return f, fmt.Errorf("cloudflare stack outputs: %w", err)
-	}
-	if f.AccountID == "" || f.ZoneID == "" || f.TunnelID == "" {
-		return f, errors.New("the cloudflare stack outputs lack account_id, zone_id or tunnel_id; apply it first")
-	}
-	return f, nil
-}
-
 func buildPolicies(groups []permissionGroup, accountID, zoneID string) ([]policy, error) {
 	byName := make(map[string]string, len(groups))
 	for _, g := range groups {
@@ -211,11 +177,15 @@ func buildPolicies(groups []permissionGroup, accountID, zoneID string) ([]policy
 	}, nil
 }
 
+// cfCLI runs the logged-in cf CLI. An empty accountID is for account-independent calls such as the zone lookup.
 type cfCLI struct{ accountID string }
 
 func (c cfCLI) run(args ...string) (string, error) {
 	cmd := exec.Command("cf", args...)
-	cmd.Env = append(os.Environ(), "CLOUDFLARE_ACCOUNT_ID="+c.accountID, "CF_QUIET=1")
+	cmd.Env = append(os.Environ(), "CF_QUIET=1")
+	if c.accountID != "" {
+		cmd.Env = append(cmd.Env, "CLOUDFLARE_ACCOUNT_ID="+c.accountID)
+	}
 	return output(cmd)
 }
 

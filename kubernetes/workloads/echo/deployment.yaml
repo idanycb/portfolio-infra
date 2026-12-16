@@ -1,4 +1,4 @@
-# traefik/whoami prints "Name: echo-smoke" plus the request headers; `make smoke` looks for that line.
+# traefik/whoami prints "Name: echo-smoke" plus the request headers; `infra smoke` looks for that line.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

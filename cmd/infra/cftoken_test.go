@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,19 +30,11 @@ case "$*" in
 esac
 `
 
-// The cloudflare stack's outputs, including a sensitive one that must never leave.
-func fakeOutputs() (map[string]tfOutput, error) {
-	return map[string]tfOutput{
-		"account_id":   {Value: []byte(`"acct"`)},
-		"zone_id":      {Value: []byte(`"zone123"`)},
-		"zone_name":    {Value: []byte(`"example.com"`)},
-		"tunnel_id":    {Value: []byte(`"tun-1"`)},
-		"tunnel_cname": {Value: []byte(`"tun-1.cfargotunnel.com"`)},
-		"tunnel_token": {Value: []byte(`"tunnel-secret-value"`), Sensitive: true},
-	}, nil
+func fakeFoundation() (foundation, error) {
+	return foundation{AccountID: "acct", ZoneID: "zone123", ZoneName: "example.com", TunnelID: "tun-1"}, nil
 }
 
-func run() error { return cloudflareCIToken(true, fakeOutputs) }
+func run() error { return cloudflareCIToken(true, fakeFoundation) }
 
 func setup(t *testing.T) (calls, secret string) {
 	t.Helper()
@@ -90,7 +83,7 @@ func TestRotatesToken(t *testing.T) {
 			t.Errorf("missing call %q in:\n%s", want, log)
 		}
 	}
-	for _, bad := range []string{"g-tunnel", "delete keep", "delete new1", "s3cret", "(sensitive)", "tunnel-secret-value"} {
+	for _, bad := range []string{"g-tunnel", "delete keep", "delete new1", "s3cret"} {
 		if strings.Contains(log, bad) {
 			t.Errorf("unexpected %q in calls:\n%s", bad, log)
 		}
@@ -120,5 +113,16 @@ func TestRefusesInCI(t *testing.T) {
 	}
 	if _, err := os.Stat(calls); err == nil {
 		t.Errorf("cf or gh was called in CI:\n%s", read(t, calls))
+	}
+}
+
+func TestStopsBeforeAnyCallWhenTheLookupFails(t *testing.T) {
+	calls, _ := setup(t)
+	err := cloudflareCIToken(true, func() (foundation, error) { return foundation{}, errors.New("no tunnel") })
+	if err == nil || !strings.Contains(err.Error(), "no tunnel") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(calls); err == nil {
+		t.Errorf("cf or gh was called without IDs:\n%s", read(t, calls))
 	}
 }

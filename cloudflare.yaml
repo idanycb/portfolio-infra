@@ -1,0 +1,34 @@
+# What the laptop owns in Cloudflare: the tunnel with its ingress, and the DNS
+# records that are not an app's (mail). `infra cloudflare-check` compares this
+# file with the live account and `infra cloudflare-apply` reconciles the tunnel.
+# Apply never touches DNS, Zero Trust or the zone.
+#
+# Not here: the cloudflare-apps stack (CI) owns each app's CNAME to the tunnel,
+# the Access applications and the WAF rules. The check accepts those CNAMEs and
+# flags any other record that is not declared below.
+zone: danycb.com
+
+tunnel:
+  name: portfolio
+  # The first matching rule wins; the last rule has no hostname (catch-all).
+  ingress:
+    - hostname: "*.danycb.com"
+      service: http://edge-gateway.envoy-gateway-system.svc.cluster.local:80
+    - service: http_status:404
+
+# Names are fully qualified. An empty or absent content matches any content.
+dns:
+  - type: CNAME
+    name: send.danycb.com
+    content: send.forge.rmta.net
+  - type: CNAME
+    name: rsend.danycb.com
+    content: rsend.forge.rmta.net
+  - type: TXT
+    name: danycb.com
+    content: v=spf1 -all
+  - type: TXT
+    name: _dmarc.danycb.com
+    content: v=DMARC1; p=quarantine; adkim=r; aspf=r
+  - type: TXT
+    name: resend._domainkey.danycb.com

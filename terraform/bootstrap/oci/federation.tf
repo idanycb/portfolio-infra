@@ -1,4 +1,4 @@
-# `make rotate-secret` manages the OAuth client to keep its secret out of Terraform state.
+# `infra rotate-secret` manages the OAuth client to keep its secret out of Terraform state.
 
 data "oci_identity_domains" "default" {
   compartment_id = var.tenancy_ocid

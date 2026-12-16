@@ -1,4 +1,4 @@
-# Shared by `make cluster-bootstrap` (helm install) and the self-managing Argo CD Application.
+# Shared by `infra cluster-bootstrap` (helm install) and the self-managing Argo CD Application.
 global:
   # The UI is never exposed; admin access is `kubectl port-forward` through the Bastion tunnel (`infra tunnel`).
   domain: argocd.invalid

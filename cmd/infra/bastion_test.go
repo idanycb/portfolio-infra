@@ -83,6 +83,15 @@ func TestFakeSSH(t *testing.T) {
 		t.Skip("only runs as the fake ssh")
 	}
 	args := os.Args
+	// STATE/ssh-deny holds how many more connections the Bastion refuses, like a session key not yet propagated.
+	deny := filepath.Join(os.Getenv("STATE"), "ssh-deny")
+	if b, err := os.ReadFile(deny); err == nil {
+		if n, _ := strconv.Atoi(strings.TrimSpace(string(b))); n > 0 {
+			os.WriteFile(deny, []byte(strconv.Itoa(n-1)), 0o644)
+			fmt.Fprintln(os.Stderr, "session@host: Permission denied (publickey).")
+			os.Exit(255)
+		}
+	}
 	for i, a := range args {
 		if a == "-L" && i+1 < len(args) {
 			f, _, _ := strings.Cut(strings.TrimPrefix(args[i+1], "127.0.0.1:"), ":")
@@ -137,6 +146,7 @@ func bastionRepo(t *testing.T) (calls, state string) {
 	t.Cleanup(srv.Close)
 	setVar(t, &traceURL, srv.URL)
 	setVar(t, &bastionPoll, time.Millisecond)
+	setVar(t, &sshRetryDelay, time.Millisecond)
 	return calls, state
 }
 
@@ -229,6 +239,22 @@ func accepts(port string) bool {
 		c.Close()
 	}
 	return err == nil
+}
+
+func TestTunnelWaitsForTheBastionToAcceptAFreshSessionKey(t *testing.T) {
+	calls, state := bastionRepo(t)
+	os.WriteFile(filepath.Join(state, "ssh-deny"), []byte("2"), 0o644)
+	_, closeCluster, err := openCluster(opts{cloud: "oci"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeCluster()
+	if n := strings.Count(readFile(t, calls), "\nssh "); n != 1 {
+		t.Errorf("want the forward to come up on the third ssh attempt, saw %d lasting ssh runs:\n%s", n, readFile(t, calls))
+	}
+	if got := strings.TrimSpace(readFile(t, filepath.Join(state, "ssh-deny"))); got != "0" {
+		t.Errorf("ssh-deny = %s, want both refusals used up", got)
+	}
 }
 
 func TestOpenClusterWritesAKubeconfigThroughTheTunnelAndCloseCleansUp(t *testing.T) {

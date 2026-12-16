@@ -1,6 +1,6 @@
-# account_id, zone_id and tunnel_id come from the cloudflare stack's outputs. In CI they are
-# GitHub environment variables that make cloudflare-ci-token sets, so this stack never reads
-# the cloudflare stack's state (which holds the tunnel secret).
+# account_id, zone_id and tunnel_id come from the GitHub environment variables that
+# `infra cloudflare-ci-token` sets. It looks them up with the cf CLI from cloudflare.yaml,
+# so this stack never reads any state that holds the tunnel secret.
 
 variable "account_id" {
   description = "Cloudflare account ID that owns the Access applications and policies."
@@ -23,7 +23,7 @@ variable "zone_id" {
 }
 
 variable "tunnel_id" {
-  description = "ID of the tunnel the cloudflare stack created. DNS records point at <tunnel_id>.cfargotunnel.com."
+  description = "ID of the tunnel `infra cloudflare-apply` created from cloudflare.yaml. DNS records point at <tunnel_id>.cfargotunnel.com."
   type        = string
 
   validation {

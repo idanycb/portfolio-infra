@@ -35,6 +35,8 @@ func init() {
 		{"bootstrap", "[-y]", "Validate, plan and apply the bootstrap stack, then set up CI and rotate its credentials", cmdBootstrap},
 		{"setup-ci", "[-y]", "Create or verify the GitHub environment and sync the OCI variables", cmdSetupCI},
 		{"rotate-secret", "[-y]", "Create or rotate the OCI credentials CI signs in with", cmdRotateSecret},
+		{"cloudflare-check", "", "Compare cloudflare.yaml with the live Cloudflare account (read-only, uses cf)", cmdCloudflareCheck},
+		{"cloudflare-apply", "[-y]", "Create the tunnel and set its ingress from cloudflare.yaml (asks first unless -y, uses cf)", cmdCloudflareApply},
 		{"cloudflare-ci-token", "[-y]", "Create or rotate the CI Cloudflare token with cf and store it in GitHub", cmdCloudflareCIToken},
 		{"tunnel", "", "Open a Bastion port forward to the private Kubernetes API and keep it up until Ctrl-C", cmdTunnel},
 		{"cluster-bootstrap", "", "Through the Bastion tunnel: trust the cluster keys in Infisical, install Argo CD, apply the root app (needs INFISICAL_IDENTITY_ID)", cmdClusterBootstrap},
@@ -42,7 +44,7 @@ func init() {
 		{"infisical-jwt-check", "", "Prove ESO's keyless Infisical login end to end: keys, token claims, login, refusals", cmdInfisicalJWTCheck},
 		{"nodes", "", "Show the node pool's image, the newest OKE node image and each node's state (through the Bastion tunnel)", cmdNodes},
 		{"nodes-update", "[-y]", "Roll the worker nodes onto the newest OKE node image, one at a time by boot volume replacement", cmdNodesUpdate},
-		{"smoke", "", "Milestone 1 checks against the live cluster, tunnel and exposure test (needs CLOUDFLARE_API_TOKEN, INFISICAL_IDENTITY_ID)", cmdSmoke},
+		{"smoke", "", "Milestone 1 checks against the live cluster, tunnel and exposure test (needs the cf login, INFISICAL_IDENTITY_ID)", cmdSmoke},
 		{"k8s-validate", "", "Render kubernetes/ offline, then kubeconform, yamllint and policy checks (no cluster)", cmdK8sValidate},
 	}
 }

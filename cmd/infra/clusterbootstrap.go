@@ -28,10 +28,16 @@ func cmdClusterBootstrap(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	if err := requireCmd("kubectl", "helm", "oci", "infisical"); err != nil {
+	if err := requireCmd("kubectl", "helm", "oci", "infisical", "cf"); err != nil {
 		return err
 	}
 	project, err := bootstrapPreflight()
+	if err != nil {
+		return err
+	}
+	// Read the tunnel token first: it needs no cluster, so a missing tunnel fails before any side effect.
+	logf("Reading the tunnel token with cf")
+	tunnelToken, err := cloudflareTunnelToken()
 	if err != nil {
 		return err
 	}
@@ -60,7 +66,7 @@ func cmdClusterBootstrap(o opts) error {
 	if err != nil {
 		return err
 	}
-	if err := setup.inf.seedTunnelToken(o, project, projectID); err != nil {
+	if err := setup.inf.seedTunnelToken(project, projectID, tunnelToken); err != nil {
 		return err
 	}
 	if err := installArgoCD(); err != nil {
@@ -298,16 +304,8 @@ func (i *infisical) project(slug string) (string, error) {
 	return "", fmt.Errorf("project '%s' has no '%s' environment", slug, infisicalEnv)
 }
 
-func (i *infisical) seedTunnelToken(o opts, project, projectID string) error {
+func (i *infisical) seedTunnelToken(project, projectID, token string) error {
 	logf("Writing %s to Infisical (%s, %s)", tunnelSecretKey, project, infisicalEnv)
-	outs, err := stackOutputs(o, "cloudflare")
-	if err != nil {
-		return fmt.Errorf("could not read tunnel_token from the cloudflare stack. Is it applied? %w", err)
-	}
-	token, err := outputString(outs, "tunnel_token")
-	if err != nil {
-		return fmt.Errorf("could not read tunnel_token from the cloudflare stack. Is it applied? %w", err)
-	}
 	body := map[string]string{"projectId": projectID, "environment": infisicalEnv, "secretPath": "/", "secretValue": token}
 	path := "/api/v4/secrets/" + tunnelSecretKey
 	q := url.Values{"projectId": {projectID}, "environment": {infisicalEnv}, "secretPath": {"/"}, "viewSecretValue": {"true"}}

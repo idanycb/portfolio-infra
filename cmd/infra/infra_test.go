@@ -97,22 +97,23 @@ func TestApplyRefusesAChangedPlan(t *testing.T) {
 
 func TestLocalOnlyStacksNeverRunInCIAndKeepStateApart(t *testing.T) {
 	calls := repo(t)
-	os.Rename("terraform/stacks/oci/network", "terraform/stacks/oci/cloudflare")
+	os.Rename("terraform/stacks/oci/network", "terraform/stacks/oci/creds")
+	setVar(t, &localOnlyStacks, []string{"creds"})
 	t.Setenv("CI", "true")
 	for _, cmd := range []string{"plan", "apply", "output", "init"} {
-		if err := dispatch([]string{cmd, "cloudflare"}); err == nil || !strings.Contains(err.Error(), "laptop only") {
-			t.Errorf("%s cloudflare in CI: %v", cmd, err)
+		if err := dispatch([]string{cmd, "creds"}); err == nil || !strings.Contains(err.Error(), "laptop only") {
+			t.Errorf("%s creds in CI: %v", cmd, err)
 		}
 	}
 	if _, err := os.Stat(calls); err == nil {
 		t.Errorf("tools ran in CI:\n%s", readFile(t, calls))
 	}
 	t.Setenv("CI", "")
-	if err := dispatch([]string{"init", "cloudflare"}); err != nil {
+	if err := dispatch([]string{"init", "creds"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(readFile(t, calls), "-backend-config=bucket=tf-state-local") {
-		t.Errorf("cloudflare state not in tf-state-local:\n%s", readFile(t, calls))
+		t.Errorf("local-only state not in tf-state-local:\n%s", readFile(t, calls))
 	}
 }
 
