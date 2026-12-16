@@ -62,9 +62,12 @@ func confirm(word, prompt string, auto bool) error {
 		return errors.New("no terminal to confirm on. Re-run with -y to auto-approve")
 	}
 	fmt.Fprintf(os.Stderr, "%s%s%s Type %s%s%s to continue: ", cBold, prompt, cReset, cBold, word, cReset)
-	reply, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	if strings.TrimSpace(reply) != word {
-		return errors.New("aborted")
+	reply, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if got := strings.TrimSpace(reply); got != word {
+		if err != nil {
+			return fmt.Errorf("aborted: reading the reply failed after %q: %v", got, err)
+		}
+		return fmt.Errorf("aborted: got %q, not %q", got, word)
 	}
 	return nil
 }
