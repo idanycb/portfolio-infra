@@ -18,7 +18,7 @@ data:
     start=$(date +%s)
     while [ $(($(date +%s) - start)) -lt 120 ]; do
       if curl -sS --fail --proto '=https' --connect-timeout 5 --max-time 10 \
-          -H "Authorization: Bearer $(cat /var/run/secrets/tunnel-jwt/token)" -o "$out" "https://$HOST/token" \
+          -H "Authorization: Bearer $(cat /var/run/secrets/tunnel-jwt/token)" -o "$out" "https://$HOST/token/" \
           && [ -s "$out" ]; then
         echo "token fetched"
         exit 0

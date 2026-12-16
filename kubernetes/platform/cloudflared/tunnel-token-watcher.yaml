@@ -87,7 +87,7 @@ spec:
                   }
 
                   version=$(curl -sS --fail --proto '=https' --max-time 10 \
-                    -H "Authorization: Bearer $(cat /var/run/secrets/tunnel-jwt/token)" "https://$HOST/version")
+                    -H "Authorization: Bearer $(cat /var/run/secrets/tunnel-jwt/token)" "https://$HOST/version/")
                   case $version in '' | *[!0-9]*) echo "gateway returned no version number" >&2; exit 1 ;; esac
 
                   current=$(kcurl "$api" | sed -n 's|.*"infra.danycb.com/tunnel-token-version": *"\([^"]*\)".*|\1|p')
