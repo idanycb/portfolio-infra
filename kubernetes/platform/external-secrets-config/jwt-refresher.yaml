@@ -113,12 +113,13 @@ spec:
                   audience: infisical
                   expirationSeconds: 600
                   path: token
-        # A separate token for the Kubernetes API, used only to patch the Secret.
+        # A separate token for the Kubernetes API, used only to patch the Secret. 10 minutes like the token
+        # above: while Infisical binds no audience (infisicaljwt.go), Infisical would accept this one too.
         - name: kube-api
           projected:
             sources:
               - serviceAccountToken:
-                  expirationSeconds: 3600
+                  expirationSeconds: 600
                   path: token
               - configMap:
                   name: kube-root-ca.crt
