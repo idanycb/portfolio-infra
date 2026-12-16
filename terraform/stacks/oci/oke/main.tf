@@ -20,7 +20,7 @@ locals {
 
   availability_domains = sort(data.oci_identity_availability_domains.this.availability_domains[*].name)
 
-  # Read only when the node pool is created: image_id is ignored afterwards and `infra nodes update` rolls new images.
+  # Read only when the node pool is created: image_id is ignored afterwards and `infra nodes-update` rolls new images.
   # Names look like Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.37.1-2322. Keys start with the build date so the
   # newest build sorts last; only Oracle Linux 9 (aarch64, no GPU) for the cluster's Kubernetes version qualifies.
   node_images = {
