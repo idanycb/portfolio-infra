@@ -186,16 +186,17 @@ run "nodes_are_private_and_spread" {
   }
 }
 
-run "upgrades_replace_one_node_at_a_time" {
+run "upgrades_keep_instances_one_node_at_a_time" {
   command = apply
 
   assert {
     condition = (
       oci_containerengine_node_pool.this.node_pool_cycling_details[0].is_node_cycling_enabled &&
       oci_containerengine_node_pool.this.node_pool_cycling_details[0].maximum_surge == "0" &&
-      oci_containerengine_node_pool.this.node_pool_cycling_details[0].maximum_unavailable == "1"
+      oci_containerengine_node_pool.this.node_pool_cycling_details[0].maximum_unavailable == "1" &&
+      oci_containerengine_node_pool.this.node_pool_cycling_details[0].cycle_modes == tolist(["BOOT_VOLUME_REPLACE"])
     )
-    error_message = "Node cycling must use maximum_surge 0 and maximum_unavailable 1 (no extra boot volume or A1 capacity)."
+    error_message = "Node cycling must replace boot volumes in place, one node at a time, with no surge (no new A1 instance)."
   }
 }
 

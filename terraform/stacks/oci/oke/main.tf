@@ -133,8 +133,10 @@ resource "oci_containerengine_node_pool" "this" {
     }
   }
 
+  # Swap boot volumes in place: the A1 instance is kept, so an update never has to win back free capacity.
   node_pool_cycling_details {
     is_node_cycling_enabled = true
+    cycle_modes             = ["BOOT_VOLUME_REPLACE"]
     maximum_surge           = "0"
     maximum_unavailable     = "1"
   }
