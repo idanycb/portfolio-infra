@@ -37,6 +37,9 @@ locals {
     [{ permission = "manage api-gateway-family", scope = "compartment ${local.tunnel_delivery_compartment}" }],
     # The functions' invoke log group lives in tunnel and holds the logs of both applications.
     [{ permission = "manage logging-family", scope = "compartment ${local.tunnel_compartment}" }],
+    # The secret read alert: a service connector from the tunnel compartment's audit log to a Notifications topic
+    # and its email subscription, all in tunnel. Creating a subscription needs `use` on the topic, which manage includes.
+    [for p in ["serviceconnectors", "ons-topics"] : { permission = "manage ${p}", scope = "compartment ${local.tunnel_compartment}" }],
     # Functions and API Gateway attach their VNICs to the functions subnet and its NSGs in network.
     [for p in ["subnets", "vnics", "network-security-groups"] : { permission = "use ${p}", scope = "compartment network" }],
   )
@@ -87,6 +90,14 @@ locals {
     "Allow dynamic-group ${local.tunnel_dynamic_groups.gateway} to use functions-family in compartment ${local.tunnel_delivery_compartment}",
   ]
 
+  # Lets the secret read alert's service connector (in tunnel) publish to its topic (in tunnel). Oracle's default
+  # policy for a Notifications target is this statement, scoped to the topic's compartment and the connector's compartment:
+  # https://docs.oracle.com/iaas/Content/connector-hub/overview.htm
+  tunnel_alert_statements = [
+    "Allow any-user to use ons-topics in compartment ${local.tunnel_compartment} where all { request.principal.type = 'serviceconnector', request.principal.compartment.id = '${local.tunnel_compartment_id}' }",
+    "Allow any-user to read log-content in compartment ${local.tunnel_compartment} where all { request.principal.type = 'serviceconnector', request.principal.compartment.id = '${local.tunnel_compartment_id}' }",
+  ]
+
   objectstorage_statements = [
     "Allow service objectstorage-${var.region} to manage object-family in compartment terraform",
   ]
@@ -132,9 +143,9 @@ module "policies" {
       }
       "TUNNEL-TOKEN-POLICY" = {
         name           = "tunnel-token-policy"
-        description    = "Least privilege for the tunnel token functions, the vault secrets that call them and the API gateway."
+        description    = "Least privilege for the tunnel token functions, the vault secrets that call them, the API gateway and the secret read alert."
         compartment_id = local.compartment_keys.parent
-        statements     = local.tunnel_statements
+        statements     = concat(local.tunnel_statements, local.tunnel_alert_statements)
         freeform_tags  = var.freeform_tags
       }
       "FUNCTIONS-SERVICE-POLICY" = {

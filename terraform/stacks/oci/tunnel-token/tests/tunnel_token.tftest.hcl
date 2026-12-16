@@ -74,6 +74,7 @@ variables {
   oci_profile    = "MOCK"
   tenancy_ocid   = "ocid1.tenancy.oc1..mock"
   cluster_issuer = "https://kubernetes.default.svc.cluster.local"
+  alert_email    = "alerts@example.com"
   rotate_image   = "us-chicago-1.ocir.io/ns/tunnel-rotate:20260101-000000@sha256:1111111111111111111111111111111111111111111111111111111111111111"
   token_image    = "us-chicago-1.ocir.io/ns/tunnel-token:20260101-000000@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 }
@@ -294,6 +295,42 @@ run "both_applications_keep_short_invoke_logs" {
   }
 }
 
+run "unexpected_secret_reads_email_the_operator" {
+  command = apply
+
+  assert {
+    condition = (
+      oci_ons_subscription.secret_reads_email.protocol == "EMAIL" &&
+      oci_ons_subscription.secret_reads_email.endpoint == "alerts@example.com" &&
+      oci_ons_subscription.secret_reads_email.topic_id == oci_ons_notification_topic.secret_reads.id &&
+      oci_ons_notification_topic.secret_reads.compartment_id == "ocid1.compartment.oc1..tunnel"
+    )
+    error_message = "The alert topic lives in tunnel and has one EMAIL subscription to alert_email."
+  }
+
+  assert {
+    condition = (
+      oci_sch_service_connector.secret_reads.source[0].kind == "logging" &&
+      oci_sch_service_connector.secret_reads.source[0].log_sources[0].log_group_id == "_Audit" &&
+      oci_sch_service_connector.secret_reads.source[0].log_sources[0].compartment_id == "ocid1.compartment.oc1..tunnel" &&
+      oci_sch_service_connector.secret_reads.target[0].kind == "notifications" &&
+      oci_sch_service_connector.secret_reads.target[0].topic_id == oci_ons_notification_topic.secret_reads.id
+    )
+    error_message = "The connector must read the tunnel compartment's _Audit log and publish to the alert topic."
+  }
+
+  assert {
+    condition = (
+      oci_sch_service_connector.secret_reads.tasks[0].kind == "logRule" &&
+      strcontains(oci_sch_service_connector.secret_reads.tasks[0].condition, "data.eventName='GetSecretBundle'") &&
+      strcontains(oci_sch_service_connector.secret_reads.tasks[0].condition, "data.eventName='GetSecretBundleByName'") &&
+      strcontains(oci_sch_service_connector.secret_reads.tasks[0].condition, "data.identity.principalId!='ocid1.fnfunc.oc1..rotate'") &&
+      strcontains(oci_sch_service_connector.secret_reads.tasks[0].condition, "data.identity.principalId!='ocid1.fnfunc.oc1..token'")
+    )
+    error_message = "The filter must match both secret bundle read events and exclude exactly the rotation and delivery functions."
+  }
+}
+
 run "outputs_name_what_the_cli_and_the_manifests_need" {
   command = apply
 
@@ -308,6 +345,16 @@ run "outputs_name_what_the_cli_and_the_manifests_need" {
     )
     error_message = "Outputs: gateway_hostname, deployment_ids, vault_id, secret_ids, function_ids and invoke_log_ids."
   }
+}
+
+run "alert_email_must_be_an_email" {
+  command = plan
+
+  variables {
+    alert_email = "not-an-email"
+  }
+
+  expect_failures = [var.alert_email]
 }
 
 run "images_must_be_pinned_by_digest" {
