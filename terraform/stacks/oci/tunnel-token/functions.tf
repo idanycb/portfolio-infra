@@ -1,0 +1,51 @@
+locals {
+  function_memory_mb = 256
+}
+
+# Always Free: one application and one function per compartment, no provisioned concurrency (bootstrap quotas).
+# GENERIC_ARM runs the arm64 images `infra functions-push` builds.
+resource "oci_functions_application" "rotate" {
+  compartment_id             = local.tunnel_compartment_id
+  display_name               = "tunnel-rotate"
+  shape                      = "GENERIC_ARM"
+  subnet_ids                 = [local.network.subnet_ids.functions]
+  network_security_group_ids = [local.network.nsg_ids.tunnel_functions]
+  freeform_tags              = local.tags
+}
+
+resource "oci_functions_application" "delivery" {
+  compartment_id             = local.delivery_compartment_id
+  display_name               = "tunnel-delivery"
+  shape                      = "GENERIC_ARM"
+  subnet_ids                 = [local.network.subnet_ids.functions]
+  network_security_group_ids = [local.network.nsg_ids.tunnel_functions]
+  freeform_tags              = local.tags
+}
+
+resource "oci_functions_function" "rotate" {
+  application_id     = oci_functions_application.rotate.id
+  display_name       = "tunnel-rotate"
+  image              = var.rotate_image
+  memory_in_mbs      = local.function_memory_mb
+  timeout_in_seconds = 60
+  freeform_tags      = local.tags
+
+  # The function finds its secrets by name inside this vault and compartment.
+  config = {
+    VAULT_ID              = oci_kms_vault.this.id
+    SECRET_COMPARTMENT_ID = local.tunnel_compartment_id
+  }
+}
+
+resource "oci_functions_function" "token" {
+  application_id     = oci_functions_application.delivery.id
+  display_name       = "tunnel-token"
+  image              = var.token_image
+  memory_in_mbs      = local.function_memory_mb
+  timeout_in_seconds = 30
+  freeform_tags      = local.tags
+
+  config = {
+    VAULT_ID = oci_kms_vault.this.id
+  }
+}

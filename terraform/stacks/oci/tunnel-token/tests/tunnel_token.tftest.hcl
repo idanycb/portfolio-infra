@@ -1,0 +1,297 @@
+# Key properties of the tunnel-token stack, offline: the oci and tls providers and the network stack's
+# remote state are mocked, so no credentials, state or cloud calls.
+#
+# Run:  .claude/skills/verify-terraform/scripts/verify.sh offline stacks/oci/tunnel-token
+
+mock_provider "oci" {
+  override_data {
+    target = data.oci_identity_compartments.accessible
+    values = {
+      compartments = [
+        { id = "ocid1.compartment.oc1..portfolio", name = "portfolio", compartment_id = "ocid1.tenancy.oc1..mock" },
+        { id = "ocid1.compartment.oc1..tunnel", name = "tunnel", compartment_id = "ocid1.compartment.oc1..portfolio" },
+        { id = "ocid1.compartment.oc1..delivery", name = "tunnel-delivery", compartment_id = "ocid1.compartment.oc1..portfolio" },
+        { id = "ocid1.compartment.oc1..network", name = "network", compartment_id = "ocid1.compartment.oc1..portfolio" },
+      ]
+    }
+  }
+
+  override_resource {
+    target = oci_kms_vault.this
+    values = {
+      id                  = "ocid1.vault.oc1..mock"
+      management_endpoint = "https://mock-management.kms.us-chicago-1.oraclecloud.com"
+    }
+  }
+
+  override_resource {
+    target = oci_functions_function.rotate
+    values = { id = "ocid1.fnfunc.oc1..rotate" }
+  }
+
+  override_resource {
+    target = oci_functions_function.token
+    values = { id = "ocid1.fnfunc.oc1..token" }
+  }
+
+  override_resource {
+    target = oci_apigateway_gateway.this
+    values = {
+      id       = "ocid1.apigateway.oc1..mock"
+      hostname = "mock.apigateway.us-chicago-1.oci.customer-oci.com"
+    }
+  }
+}
+
+mock_provider "tls" {
+  override_resource {
+    target = tls_private_key.placeholder
+    values = {
+      public_key_pem = "-----BEGIN PUBLIC KEY-----\nMOCK\n-----END PUBLIC KEY-----\n"
+    }
+  }
+}
+
+override_data {
+  target = data.terraform_remote_state.network
+  values = {
+    outputs = {
+      subnet_ids = {
+        functions = "ocid1.subnet.oc1..functions"
+        pods      = "ocid1.subnet.oc1..pods"
+      }
+      nsg_ids = {
+        tunnel_gateway   = "ocid1.networksecuritygroup.oc1..gateway"
+        tunnel_functions = "ocid1.networksecuritygroup.oc1..functions"
+      }
+    }
+  }
+}
+
+variables {
+  region         = "us-chicago-1"
+  oci_profile    = "MOCK"
+  tenancy_ocid   = "ocid1.tenancy.oc1..mock"
+  cluster_issuer = "https://kubernetes.default.svc.cluster.local"
+  rotate_image   = "us-chicago-1.ocir.io/ns/tunnel-rotate@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  token_image    = "us-chicago-1.ocir.io/ns/tunnel-token@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+}
+
+run "gateway_is_private_in_the_functions_subnet" {
+  command = apply
+
+  assert {
+    condition     = oci_apigateway_gateway.this.endpoint_type == "PRIVATE"
+    error_message = "EXPOSURE: the gateway must be PRIVATE, with no public endpoint."
+  }
+
+  assert {
+    condition = (
+      oci_apigateway_gateway.this.subnet_id == "ocid1.subnet.oc1..functions" &&
+      toset(oci_apigateway_gateway.this.network_security_group_ids) == toset(["ocid1.networksecuritygroup.oc1..gateway"])
+    )
+    error_message = "The gateway must sit in the functions subnet behind the tunnel-gateway NSG."
+  }
+
+  assert {
+    condition     = oci_apigateway_gateway.this.compartment_id == "ocid1.compartment.oc1..delivery"
+    error_message = "The gateway belongs in the tunnel-delivery compartment."
+  }
+}
+
+run "each_route_checks_issuer_audience_and_its_own_subject" {
+  command = apply
+
+  assert {
+    condition     = length(oci_apigateway_deployment.this) == 2 && oci_apigateway_deployment.this["token"].path_prefix == "/token" && oci_apigateway_deployment.this["version"].path_prefix == "/version"
+    error_message = "There must be exactly two deployments, /token and /version."
+  }
+
+  assert {
+    condition = alltrue([
+      for d in values(oci_apigateway_deployment.this) :
+      d.specification[0].request_policies[0].authentication[0].type == "TOKEN_AUTHENTICATION" &&
+      d.specification[0].request_policies[0].authentication[0].validation_policy[0].type == "STATIC_KEYS" &&
+      d.specification[0].request_policies[0].authentication[0].is_anonymous_access_allowed == false &&
+      d.specification[0].request_policies[0].authentication[0].token_header == "Authorization" &&
+      d.specification[0].request_policies[0].authentication[0].token_auth_scheme == "Bearer"
+    ])
+    error_message = "Every deployment must require a Bearer JWT in Authorization, checked against static keys, with no anonymous access."
+  }
+
+  assert {
+    condition = alltrue([
+      for d in values(oci_apigateway_deployment.this) :
+      toset(d.specification[0].request_policies[0].authentication[0].validation_policy[0].additional_validation_policy[0].audiences) == toset(["tunnel-token"]) &&
+      toset(d.specification[0].request_policies[0].authentication[0].validation_policy[0].additional_validation_policy[0].issuers) == toset(["https://kubernetes.default.svc.cluster.local"])
+    ])
+    error_message = "The audience must be tunnel-token and the issuer the cluster's."
+  }
+
+  assert {
+    condition = (
+      oci_apigateway_deployment.this["token"].specification[0].request_policies[0].authentication[0].validation_policy[0].additional_validation_policy[0].verify_claims[0].key == "sub" &&
+      toset(oci_apigateway_deployment.this["token"].specification[0].request_policies[0].authentication[0].validation_policy[0].additional_validation_policy[0].verify_claims[0].values) == toset(["system:serviceaccount:cloudflared:cloudflared"]) &&
+      oci_apigateway_deployment.this["token"].specification[0].request_policies[0].authentication[0].validation_policy[0].additional_validation_policy[0].verify_claims[0].is_required == true
+    )
+    error_message = "/token must require sub = system:serviceaccount:cloudflared:cloudflared."
+  }
+
+  assert {
+    condition = (
+      oci_apigateway_deployment.this["version"].specification[0].request_policies[0].authentication[0].validation_policy[0].additional_validation_policy[0].verify_claims[0].key == "sub" &&
+      toset(oci_apigateway_deployment.this["version"].specification[0].request_policies[0].authentication[0].validation_policy[0].additional_validation_policy[0].verify_claims[0].values) == toset(["system:serviceaccount:cloudflared:tunnel-token-watcher"]) &&
+      oci_apigateway_deployment.this["version"].specification[0].request_policies[0].authentication[0].validation_policy[0].additional_validation_policy[0].verify_claims[0].is_required == true
+    )
+    error_message = "/version must require sub = system:serviceaccount:cloudflared:tunnel-token-watcher."
+  }
+
+  assert {
+    condition = alltrue([
+      for d in values(oci_apigateway_deployment.this) :
+      length(d.specification[0].routes) == 1 &&
+      toset(d.specification[0].routes[0].methods) == toset(["GET"]) &&
+      d.specification[0].routes[0].backend[0].type == "ORACLE_FUNCTIONS_BACKEND" &&
+      d.specification[0].routes[0].backend[0].function_id == "ocid1.fnfunc.oc1..token"
+    ])
+    error_message = "Each deployment is one GET route to the delivery function."
+  }
+
+  assert {
+    condition = alltrue([
+      for d in values(oci_apigateway_deployment.this) :
+      d.specification[0].routes[0].request_policies[0].header_transformations[0].set_headers[0].items[0].name == "Authorization" &&
+      toset(d.specification[0].routes[0].request_policies[0].header_transformations[0].set_headers[0].items[0].values) == toset(["$${request.headers[Authorization]}"])
+    ])
+    error_message = "The Authorization header must be passed on to the delivery function."
+  }
+
+  assert {
+    condition     = alltrue([for d in values(oci_apigateway_deployment.this) : d.compartment_id == "ocid1.compartment.oc1..delivery"])
+    error_message = "Deployments belong in the tunnel-delivery compartment."
+  }
+}
+
+run "the_tunnel_token_rotates_through_the_rotation_function_every_30_days" {
+  command = apply
+
+  assert {
+    condition = (
+      oci_vault_secret.tunnel_token.secret_name == "cloudflare-tunnel-token" &&
+      oci_vault_secret.tunnel_token.rotation_config[0].is_scheduled_rotation_enabled == true &&
+      oci_vault_secret.tunnel_token.rotation_config[0].rotation_interval == "P30D" &&
+      oci_vault_secret.tunnel_token.rotation_config[0].target_system_details[0].target_system_type == "FUNCTION" &&
+      oci_vault_secret.tunnel_token.rotation_config[0].target_system_details[0].function_id == "ocid1.fnfunc.oc1..rotate"
+    )
+    error_message = "cloudflare-tunnel-token must rotate on a schedule every P30D through the tunnel-rotate function."
+  }
+
+  assert {
+    condition     = oci_vault_secret.api_token.secret_name == "cloudflare-api-token" && length(oci_vault_secret.api_token.rotation_config) == 0
+    error_message = "cloudflare-api-token has no rotation: the laptop rotates it."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in [oci_vault_secret.api_token, oci_vault_secret.tunnel_token] :
+      s.secret_content[0].content == base64encode("placeholder") && s.compartment_id == "ocid1.compartment.oc1..tunnel" && s.vault_id == "ocid1.vault.oc1..mock"
+    ])
+    error_message = "Both secrets start with placeholder content in the tunnel compartment's vault."
+  }
+}
+
+run "vault_and_key_are_free_tier_software" {
+  command = apply
+
+  assert {
+    condition     = oci_kms_vault.this.vault_type == "DEFAULT" && oci_kms_vault.this.display_name == "tunnel-vault"
+    error_message = "COST: the vault must be the DEFAULT (free) type, not a virtual private vault."
+  }
+
+  assert {
+    condition = (
+      oci_kms_key.this.display_name == "tunnel-key" &&
+      oci_kms_key.this.protection_mode == "SOFTWARE" &&
+      oci_kms_key.this.key_shape[0].algorithm == "AES" &&
+      oci_kms_key.this.key_shape[0].length == 32
+    )
+    error_message = "COST: the key must be AES-256 with SOFTWARE protection (HSM keys cost money)."
+  }
+
+  assert {
+    condition     = oci_kms_vault.this.compartment_id == "ocid1.compartment.oc1..tunnel" && oci_kms_key.this.compartment_id == "ocid1.compartment.oc1..tunnel"
+    error_message = "The vault and key belong in the tunnel compartment."
+  }
+}
+
+run "functions_are_small_arm_functions_in_the_functions_subnet" {
+  command = apply
+
+  assert {
+    condition     = oci_functions_application.rotate.shape == "GENERIC_ARM" && oci_functions_application.delivery.shape == "GENERIC_ARM"
+    error_message = "COST: both applications must use the GENERIC_ARM shape the arm64 images are built for."
+  }
+
+  assert {
+    condition = alltrue([
+      for a in [oci_functions_application.rotate, oci_functions_application.delivery] :
+      toset(a.subnet_ids) == toset(["ocid1.subnet.oc1..functions"]) && toset(a.network_security_group_ids) == toset(["ocid1.networksecuritygroup.oc1..functions"])
+    ])
+    error_message = "Functions must run in the functions subnet behind the tunnel-functions NSG."
+  }
+
+  assert {
+    condition = (
+      oci_functions_application.rotate.compartment_id == "ocid1.compartment.oc1..tunnel" &&
+      oci_functions_application.rotate.display_name == "tunnel-rotate" &&
+      oci_functions_application.delivery.compartment_id == "ocid1.compartment.oc1..delivery" &&
+      oci_functions_application.delivery.display_name == "tunnel-delivery"
+    )
+    error_message = "tunnel-rotate lives in tunnel, tunnel-delivery in tunnel-delivery."
+  }
+
+  assert {
+    condition = (
+      oci_functions_function.rotate.display_name == "tunnel-rotate" &&
+      oci_functions_function.rotate.image == var.rotate_image &&
+      oci_functions_function.rotate.memory_in_mbs == "256" &&
+      oci_functions_function.rotate.config == tomap({ VAULT_ID = "ocid1.vault.oc1..mock", SECRET_COMPARTMENT_ID = "ocid1.compartment.oc1..tunnel" })
+    )
+    error_message = "tunnel-rotate needs its image, a small memory size, VAULT_ID and SECRET_COMPARTMENT_ID."
+  }
+
+  assert {
+    condition = (
+      oci_functions_function.token.display_name == "tunnel-token" &&
+      oci_functions_function.token.image == var.token_image &&
+      oci_functions_function.token.memory_in_mbs == "256" &&
+      oci_functions_function.token.config == tomap({ VAULT_ID = "ocid1.vault.oc1..mock" })
+    )
+    error_message = "tunnel-token needs its image, a small memory size and VAULT_ID."
+  }
+}
+
+run "outputs_name_what_the_cli_and_the_manifests_need" {
+  command = apply
+
+  assert {
+    condition = (
+      output.gateway_hostname == "mock.apigateway.us-chicago-1.oci.customer-oci.com" &&
+      output.vault_id == "ocid1.vault.oc1..mock" &&
+      output.function_ids.rotate == "ocid1.fnfunc.oc1..rotate" && output.function_ids.token == "ocid1.fnfunc.oc1..token" &&
+      toset(keys(output.deployment_ids)) == toset(["token", "version"]) &&
+      toset(keys(output.secret_ids)) == toset(["api_token", "tunnel_token"])
+    )
+    error_message = "Outputs: gateway_hostname, deployment_ids, vault_id, secret_ids and function_ids."
+  }
+}
+
+run "images_must_be_pinned_by_digest" {
+  command = plan
+
+  variables {
+    rotate_image = "us-chicago-1.ocir.io/ns/tunnel-rotate:latest"
+  }
+
+  expect_failures = [var.rotate_image]
+}
