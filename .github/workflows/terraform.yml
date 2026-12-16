@@ -163,16 +163,8 @@ jobs:
       - name: Plan
         env:
           STACK: ${{ matrix.stack }}
-          CLOUDFLARE_API_TOKEN: ${{ matrix.stack == 'cloudflare-apps' && secrets.CLOUDFLARE_API_TOKEN || '' }}
-          TF_VAR_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          TF_VAR_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
-          TF_VAR_tunnel_id: ${{ vars.CLOUDFLARE_TUNNEL_ID }}
         run: go run ./cmd/infra plan "$STACK"
       - name: Apply
         env:
           STACK: ${{ matrix.stack }}
-          CLOUDFLARE_API_TOKEN: ${{ matrix.stack == 'cloudflare-apps' && secrets.CLOUDFLARE_API_TOKEN || '' }}
-          TF_VAR_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          TF_VAR_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
-          TF_VAR_tunnel_id: ${{ vars.CLOUDFLARE_TUNNEL_ID }}
         run: go run ./cmd/infra apply "$STACK" -y

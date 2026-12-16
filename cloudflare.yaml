@@ -3,8 +3,7 @@
 # file with the live account and `infra cloudflare-apply` reconciles the tunnel.
 # Apply never touches DNS, Zero Trust or the zone.
 #
-# Not here: the cloudflare-apps stack (CI) owns each app's CNAME to the tunnel,
-# the Access applications and the WAF rules. The check accepts those CNAMEs and
+# Not here: an app's CNAME to the tunnel. The check accepts those CNAMEs and
 # flags any other record that is not declared below.
 zone: danycb.com
 

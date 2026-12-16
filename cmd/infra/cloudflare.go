@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -25,7 +26,7 @@ const cloudflareFile = "cloudflare.yaml"
 type cfConfig struct {
 	Zone   string      `yaml:"zone"`
 	Tunnel tunnelSpec  `yaml:"tunnel"`
-	DNS    []dnsRecord `yaml:"dns"` // records cloudflare-apps does not own (mail etc.)
+	DNS    []dnsRecord `yaml:"dns"` // records that are not an app's (mail etc.)
 }
 
 type tunnelSpec struct {
@@ -155,15 +156,6 @@ type foundation struct {
 
 func (f foundation) tunnelCNAME() string { return f.TunnelID + ".cfargotunnel.com" }
 
-// GitHub environment variables the workflow maps to the cloudflare-apps inputs.
-func (f foundation) variables() [][2]string {
-	return [][2]string{
-		{"CLOUDFLARE_ACCOUNT_ID", f.AccountID},
-		{"CLOUDFLARE_ZONE_ID", f.ZoneID},
-		{"CLOUDFLARE_TUNNEL_ID", f.TunnelID},
-	}
-}
-
 // cloudflareFoundation looks up the zone, its account and the one tunnel named in cloudflare.yaml.
 func cloudflareFoundation() (foundation, error) {
 	cfg, err := loadCloudflareConfig()
@@ -214,6 +206,37 @@ func parseTunnelToken(out string) (string, error) {
 		return "", errors.New("cf returned an empty tunnel token")
 	}
 	return out, nil
+}
+
+// cfCLI runs the logged-in cf CLI. An empty accountID is for account-independent calls such as the zone lookup.
+type cfCLI struct{ accountID string }
+
+func (c cfCLI) run(args ...string) (string, error) {
+	cmd := exec.Command("cf", args...)
+	cmd.Env = append(os.Environ(), "CF_QUIET=1")
+	if c.accountID != "" {
+		cmd.Env = append(cmd.Env, "CLOUDFLARE_ACCOUNT_ID="+c.accountID)
+	}
+	return output(cmd)
+}
+
+// cf prints the API's result field as JSON; list endpoints may still wrap it.
+func (c cfCLI) decode(into any, args ...string) error {
+	out, err := c.run(args...)
+	if err != nil {
+		return err
+	}
+	data := []byte(out)
+	var wrapped struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && json.Unmarshal(data, &wrapped) == nil && len(wrapped.Result) > 0 {
+		data = wrapped.Result
+	}
+	if err := json.Unmarshal(data, into); err != nil {
+		return fmt.Errorf("unexpected output from cf %s: %w", strings.Join(args[:min(3, len(args))], " "), err)
+	}
+	return nil
 }
 
 func lookupZone(cf cfCLI, name string) (cfZone, error) {
@@ -425,7 +448,7 @@ func boolInt(b bool) int {
 }
 
 func checkDNS(cfg cfConfig, st cfState) result {
-	owned := map[string]bool{} // targets of the app CNAMEs cloudflare-apps creates
+	owned := map[string]bool{} // targets of the app CNAMEs that may point at the tunnel
 	for _, t := range st.Tunnels {
 		owned[t.ID+".cfargotunnel.com"] = true
 	}

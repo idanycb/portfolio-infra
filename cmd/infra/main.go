@@ -37,7 +37,6 @@ func init() {
 		{"rotate-secret", "[-y]", "Create or rotate the OCI credentials CI signs in with", cmdRotateSecret},
 		{"cloudflare-check", "", "Compare cloudflare.yaml with the live Cloudflare account (read-only, uses cf)", cmdCloudflareCheck},
 		{"cloudflare-apply", "[-y]", "Create the tunnel and set its ingress from cloudflare.yaml (asks first unless -y, uses cf)", cmdCloudflareApply},
-		{"cloudflare-ci-token", "[-y]", "Create or rotate the CI Cloudflare token with cf and store it in GitHub", cmdCloudflareCIToken},
 		{"tunnel", "", "Open a Bastion port forward to the private Kubernetes API and keep it up until Ctrl-C", cmdTunnel},
 		{"cluster-bootstrap", "", "Through the Bastion tunnel: trust the cluster keys in Infisical, install Argo CD, apply the root app (needs INFISICAL_IDENTITY_ID)", cmdClusterBootstrap},
 		{"infisical-keys", "", "Make ESO's Infisical identity trust the cluster's current service-account signing keys", cmdInfisicalKeys},
