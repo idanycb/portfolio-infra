@@ -1,4 +1,8 @@
 # Two replicas on different nodes: tunnel connections survive one node draining.
+# The tunnel token comes from the OCI Vault gateway, not from a Secret: an init container fetches it into a
+# RAM-backed volume and cloudflared reads it with --token-file, once at start. When the token rotates,
+# tunnel-token-watcher changes the version annotation below, which rolls the pods (one surge pod, never
+# fewer than two ready).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,6 +12,11 @@ metadata:
     app.kubernetes.io/name: cloudflared
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: cloudflared
@@ -15,7 +24,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: cloudflared
+      annotations:
+        infra.danycb.com/tunnel-token-version: "0"
     spec:
+      serviceAccountName: cloudflared
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -30,6 +42,54 @@ spec:
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: cloudflared
+      initContainers:
+        - name: fetch-token
+          image: docker.io/curlimages/curl:8.24.0
+          env:
+            - name: HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: tunnel-token-endpoint
+                  key: host
+          command:
+            - sh
+            - -c
+            - |
+              set -u
+              umask 077
+              out=/run/tunnel/token
+              start=$(date +%s)
+              while [ $(($(date +%s) - start)) -lt 120 ]; do
+                if curl -sS --fail --proto '=https' --connect-timeout 5 --max-time 10 \
+                    -H "Authorization: Bearer $(cat /var/run/secrets/tunnel-jwt/token)" -o "$out" "https://$HOST/token" \
+                    && [ -s "$out" ]; then
+                  echo "token fetched"
+                  exit 0
+                fi
+                rm -f "$out"
+                echo "no token yet; retrying in 5s" >&2
+                sleep 5
+              done
+              echo "gave up after 2 minutes" >&2
+              exit 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tunnel-token-jwt
+              mountPath: /var/run/secrets/tunnel-jwt
+              readOnly: true
+            - name: tunnel-token
+              mountPath: /run/tunnel
       containers:
         - name: cloudflared
           image: docker.io/cloudflare/cloudflared:2026.12.0
@@ -41,12 +101,8 @@ spec:
             - --metrics
             - 0.0.0.0:2000
             - run
-          env:
-            - name: TUNNEL_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: cloudflared-token
-                  key: token
+            - --token-file
+            - /run/tunnel/token
           ports:
             - name: metrics
               containerPort: 2000
@@ -73,3 +129,21 @@ spec:
             capabilities:
               drop:
                 - ALL
+          volumeMounts:
+            - name: tunnel-token
+              mountPath: /run/tunnel
+              readOnly: true
+      volumes:
+        # The token the gateway checks: audience tunnel-token, 10 minutes, read once by the init container.
+        - name: tunnel-token-jwt
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: tunnel-token
+                  expirationSeconds: 600
+                  path: token
+        # The tunnel token itself. RAM only, so it never reaches a disk or etcd.
+        - name: tunnel-token
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

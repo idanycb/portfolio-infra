@@ -1,5 +1,7 @@
 # cloudflared dials out to Cloudflare (QUIC on UDP 7844, HTTP/2 fallback on TCP 7844, HTTPS on 443) and
-# forwards to the gateway proxies. It never calls the Kubernetes API, so there is no API-server rule.
+# forwards to the gateway proxies. Its init container fetches the tunnel token from the OCI API Gateway in the
+# functions subnet (TCP 443). It never calls the Kubernetes API, so there is no API-server rule for it.
+# tunnel-token-watcher gets the same gateway rule plus the API server, and nothing else.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -93,3 +95,49 @@ spec:
       ports:
         - protocol: TCP
           port: 10080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-token-gateway
+  namespace: cloudflared
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - cloudflared
+          - tunnel-token-watcher
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.10.12.0/24
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-server
+  namespace: cloudflared
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tunnel-token-watcher
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.10.1.0/24
+      ports:
+        - protocol: TCP
+          port: 6443

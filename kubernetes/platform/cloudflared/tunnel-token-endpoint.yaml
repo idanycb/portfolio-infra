@@ -1,0 +1,10 @@
+# The one place the tunnel token gateway's hostname lives. The cloudflared init container and the
+# tunnel-token-watcher CronJob both read it from here. It resolves only inside the VCN, so it is committed.
+# After `tunnel-token` is applied, replace the value with the gateway hostname (the stack's output) and commit it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tunnel-token-endpoint
+  namespace: cloudflared
+data:
+  host: REPLACE-AFTER-tunnel-token-APPLY.invalid

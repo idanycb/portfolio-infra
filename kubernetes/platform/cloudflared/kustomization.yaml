@@ -3,6 +3,8 @@ kind: Kustomization
 
 resources:
   - networkpolicy.yaml
-  - externalsecret.yaml
+  - tunnel-token-endpoint.yaml
+  - serviceaccount.yaml
   - deployment.yaml
   - pdb.yaml
+  - tunnel-token-watcher.yaml
