@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
-	"log"
 	"log/slog"
 	"os"
 
@@ -18,14 +17,8 @@ import (
 )
 
 func main() {
-	vaultID, compartmentID := os.Getenv("VAULT_ID"), os.Getenv("SECRET_COMPARTMENT_ID")
-	if vaultID == "" || compartmentID == "" {
-		log.Fatal("VAULT_ID and SECRET_COMPARTMENT_ID must be set")
-	}
-	store, err := ocivault.NewResourcePrincipal(vaultID, compartmentID)
-	if err != nil {
-		log.Fatal(err)
-	}
+	// The store connects on the first request, so a credential or config error is that request's 500.
+	store := ocivault.NewResourcePrincipal(os.Getenv("VAULT_ID"), os.Getenv("SECRET_COMPARTMENT_ID"))
 	svc := rotation.New(store,
 		func(c cloudflare.Credentials) rotation.Cloudflare { return cloudflare.New(c) },
 		rand.Reader,

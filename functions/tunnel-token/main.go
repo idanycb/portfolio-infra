@@ -2,7 +2,6 @@
 package main
 
 import (
-	"log"
 	"log/slog"
 	"os"
 
@@ -13,14 +12,8 @@ import (
 )
 
 func main() {
-	vaultID := os.Getenv("VAULT_ID")
-	if vaultID == "" {
-		log.Fatal("VAULT_ID is not set")
-	}
 	// Reading a bundle by name needs the vault ID only. SECRET_COMPARTMENT_ID is accepted and unused.
-	store, err := ocivault.NewResourcePrincipal(vaultID, os.Getenv("SECRET_COMPARTMENT_ID"))
-	if err != nil {
-		log.Fatal(err)
-	}
+	// The store connects on the first request, so a credential or config error is that request's 502.
+	store := ocivault.NewResourcePrincipal(os.Getenv("VAULT_ID"), os.Getenv("SECRET_COMPARTMENT_ID"))
 	fdk.Handle(fdk.HTTPHandler(delivery.New(store, slog.New(slog.NewJSONHandler(os.Stderr, nil)))))
 }

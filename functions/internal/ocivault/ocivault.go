@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/common/auth"
@@ -31,39 +32,74 @@ type VaultsAPI interface {
 	UpdateSecret(context.Context, vault.UpdateSecretRequest) (vault.UpdateSecretResponse, error)
 }
 
-// Store is a view of one vault in one compartment.
+// Store is a view of one vault in one compartment. It connects on first use, so a function
+// whose credentials are not usable yet still starts, and the failure is the request's error.
 type Store struct {
-	secrets       SecretsAPI
-	vaults        VaultsAPI
+	connect       func() (SecretsAPI, VaultsAPI, error)
 	vaultID       string
 	compartmentID string
+
+	mu      sync.Mutex
+	secrets SecretsAPI
+	vaults  VaultsAPI
 }
 
 // New wires a Store to the SDK clients. compartmentID may be empty for read-only use.
 func New(s SecretsAPI, v VaultsAPI, vaultID, compartmentID string) *Store {
-	return &Store{secrets: s, vaults: v, vaultID: vaultID, compartmentID: compartmentID}
+	return NewLazy(func() (SecretsAPI, VaultsAPI, error) { return s, v, nil }, vaultID, compartmentID)
 }
 
-// NewResourcePrincipal builds a Store that authenticates as the running function.
-func NewResourcePrincipal(vaultID, compartmentID string) (*Store, error) {
+// NewLazy returns a Store that calls connect on first use, and again on the next use after a failure.
+func NewLazy(connect func() (SecretsAPI, VaultsAPI, error), vaultID, compartmentID string) *Store {
+	return &Store{connect: connect, vaultID: vaultID, compartmentID: compartmentID}
+}
+
+// NewResourcePrincipal returns a Store that authenticates as the running function.
+func NewResourcePrincipal(vaultID, compartmentID string) *Store {
+	return NewLazy(func() (SecretsAPI, VaultsAPI, error) {
+		if vaultID == "" {
+			return nil, nil, errors.New("VAULT_ID is not set")
+		}
+		return connectResourcePrincipal()
+	}, vaultID, compartmentID)
+}
+
+func connectResourcePrincipal() (SecretsAPI, VaultsAPI, error) {
 	provider, err := auth.ResourcePrincipalConfigurationProvider()
 	if err != nil {
-		return nil, fmt.Errorf("resource principal: %w", err)
+		return nil, nil, fmt.Errorf("resource principal: %w", err)
 	}
 	sc, err := secrets.NewSecretsClientWithConfigurationProvider(provider)
 	if err != nil {
-		return nil, fmt.Errorf("secrets client: %w", err)
+		return nil, nil, fmt.Errorf("secrets client: %w", err)
 	}
 	vc, err := vault.NewVaultsClientWithConfigurationProvider(provider)
 	if err != nil {
-		return nil, fmt.Errorf("vaults client: %w", err)
+		return nil, nil, fmt.Errorf("vaults client: %w", err)
 	}
-	return New(sc, vc, vaultID, compartmentID), nil
+	return sc, vc, nil
+}
+
+func (s *Store) clients() (SecretsAPI, VaultsAPI, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.secrets == nil {
+		sc, vc, err := s.connect()
+		if err != nil {
+			return nil, nil, fmt.Errorf("connect to OCI Vault: %w", err)
+		}
+		s.secrets, s.vaults = sc, vc
+	}
+	return s.secrets, s.vaults, nil
 }
 
 // Version returns the version of the named secret in the given stage, or secret.ErrNoVersion.
 func (s *Store) Version(ctx context.Context, name string, stage secret.Stage) (secret.Version, error) {
-	resp, err := s.secrets.GetSecretBundleByName(ctx, secrets.GetSecretBundleByNameRequest{
+	sc, _, err := s.clients()
+	if err != nil {
+		return secret.Version{}, err
+	}
+	resp, err := sc.GetSecretBundleByName(ctx, secrets.GetSecretBundleByNameRequest{
 		SecretName: common.String(name),
 		VaultId:    common.String(s.vaultID),
 		Stage:      secrets.GetSecretBundleByNameStageEnum(stage),
@@ -90,7 +126,11 @@ func (s *Store) SecretID(ctx context.Context, name string) (string, error) {
 	if s.compartmentID == "" {
 		return "", errors.New("SECRET_COMPARTMENT_ID is not set")
 	}
-	resp, err := s.vaults.ListSecrets(ctx, vault.ListSecretsRequest{
+	_, vc, err := s.clients()
+	if err != nil {
+		return "", err
+	}
+	resp, err := vc.ListSecrets(ctx, vault.ListSecretsRequest{
 		CompartmentId:  common.String(s.compartmentID),
 		VaultId:        common.String(s.vaultID),
 		Name:           common.String(name),
@@ -111,7 +151,8 @@ func (s *Store) AddPending(ctx context.Context, name, content string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.vaults.UpdateSecret(ctx, vault.UpdateSecretRequest{
+	_, vc, _ := s.clients()
+	_, err = vc.UpdateSecret(ctx, vault.UpdateSecretRequest{
 		SecretId: common.String(id),
 		UpdateSecretDetails: vault.UpdateSecretDetails{
 			SecretContent: vault.Base64SecretContentDetails{
@@ -132,7 +173,8 @@ func (s *Store) Promote(ctx context.Context, name string, number int64) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.vaults.UpdateSecret(ctx, vault.UpdateSecretRequest{
+	_, vc, _ := s.clients()
+	_, err = vc.UpdateSecret(ctx, vault.UpdateSecretRequest{
 		SecretId:            common.String(id),
 		UpdateSecretDetails: vault.UpdateSecretDetails{CurrentVersionNumber: common.Int64(number)},
 	})
