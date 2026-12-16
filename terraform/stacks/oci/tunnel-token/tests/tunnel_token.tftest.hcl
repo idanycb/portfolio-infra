@@ -273,6 +273,26 @@ run "functions_are_small_arm_functions_in_the_functions_subnet" {
   }
 }
 
+run "both_applications_keep_short_invoke_logs" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for key, app in { rotate = oci_functions_application.rotate.id, delivery = oci_functions_application.delivery.id } :
+      oci_logging_log.invoke[key].is_enabled && oci_logging_log.invoke[key].retention_duration == 30 &&
+      oci_logging_log.invoke[key].configuration[0].source[0].service == "functions" &&
+      oci_logging_log.invoke[key].configuration[0].source[0].category == "invoke" &&
+      oci_logging_log.invoke[key].configuration[0].source[0].resource == app
+    ])
+    error_message = "Each function application needs an enabled invoke log with the shortest (30 day) retention."
+  }
+
+  assert {
+    condition     = oci_logging_log_group.functions.compartment_id == "ocid1.compartment.oc1..tunnel"
+    error_message = "The invoke log group lives in tunnel, where the TERRAFORM group may manage logging."
+  }
+}
+
 run "outputs_name_what_the_cli_and_the_manifests_need" {
   command = apply
 
@@ -282,9 +302,10 @@ run "outputs_name_what_the_cli_and_the_manifests_need" {
       output.vault_id == "ocid1.vault.oc1..mock" &&
       output.function_ids.rotate == "ocid1.fnfunc.oc1..rotate" && output.function_ids.token == "ocid1.fnfunc.oc1..token" &&
       toset(keys(output.deployment_ids)) == toset(["token", "version"]) &&
-      toset(keys(output.secret_ids)) == toset(["api_token", "tunnel_token"])
+      toset(keys(output.secret_ids)) == toset(["api_token", "tunnel_token"]) &&
+      toset(keys(output.invoke_log_ids)) == toset(["rotate", "delivery"])
     )
-    error_message = "Outputs: gateway_hostname, deployment_ids, vault_id, secret_ids and function_ids."
+    error_message = "Outputs: gateway_hostname, deployment_ids, vault_id, secret_ids, function_ids and invoke_log_ids."
   }
 }
 

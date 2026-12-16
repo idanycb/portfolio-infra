@@ -35,6 +35,8 @@ locals {
       { permission = "manage ${pair[0]}", scope = "compartment ${pair[1]}" }
     ],
     [{ permission = "manage api-gateway-family", scope = "compartment ${local.tunnel_delivery_compartment}" }],
+    # The functions' invoke log group lives in tunnel and holds the logs of both applications.
+    [{ permission = "manage logging-family", scope = "compartment ${local.tunnel_compartment}" }],
     # Functions and API Gateway attach their VNICs to the functions subnet and its NSGs in network.
     [for p in ["subnets", "vnics", "network-security-groups"] : { permission = "use ${p}", scope = "compartment network" }],
   )

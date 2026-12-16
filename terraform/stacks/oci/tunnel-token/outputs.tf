@@ -28,3 +28,8 @@ output "function_ids" {
     token  = oci_functions_function.token.id
   }
 }
+
+output "invoke_log_ids" {
+  description = "OCIDs of the function invoke logs by application: rotate and delivery. Read them with `oci logging-search search-logs`."
+  value       = { for key, l in oci_logging_log.invoke : key => l.id }
+}
