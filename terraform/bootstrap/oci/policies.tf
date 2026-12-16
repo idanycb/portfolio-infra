@@ -88,6 +88,13 @@ locals {
   objectstorage_statements = [
     "Allow service objectstorage-${var.region} to manage object-family in compartment terraform",
   ]
+
+  # OCI Functions attaches function apps to the functions subnet and pulls their images from OCIR.
+  faas_statements = [
+    "Allow service faas to use virtual-network-family in compartment network",
+    "Allow service faas to read repos in compartment ${local.tunnel_compartment}",
+    "Allow service faas to read repos in compartment ${local.tunnel_delivery_compartment}",
+  ]
 }
 
 module "policies" {
@@ -126,6 +133,13 @@ module "policies" {
         description    = "Least privilege for the tunnel token functions, the vault secrets that call them and the API gateway."
         compartment_id = local.compartment_keys.parent
         statements     = local.tunnel_statements
+        freeform_tags  = var.freeform_tags
+      }
+      "FUNCTIONS-SERVICE-POLICY" = {
+        name           = "functions-service-policy"
+        description    = "Lets OCI Functions attach the tunnel token functions to the functions subnet and pull their images."
+        compartment_id = local.compartment_keys.parent
+        statements     = local.faas_statements
         freeform_tags  = var.freeform_tags
       }
       "OBJECTSTORAGE-LIFECYCLE-POLICY" = {
