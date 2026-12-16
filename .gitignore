@@ -25,5 +25,5 @@ schemas/
 # go build ./cmd/infra output
 /infra
 
-# Claude Code agent worktrees
-.claude/worktrees/
+# Claude Code local config, skills and worktrees
+.claude/
