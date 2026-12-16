@@ -9,4 +9,5 @@ resources:
   - external-secrets-config.yaml
   - envoy-gateway-config.yaml
   - cloudflared.yaml
+  - alloy.yaml
   - echo.yaml

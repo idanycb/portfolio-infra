@@ -1,0 +1,343 @@
+# One Alloy replica ships allowlisted metrics and pod logs to Grafana Cloud (free tier: 10k active series,
+# 50 GB logs per month). It runs as a Deployment, not a DaemonSet: logs are tailed through the Kubernetes API
+# and the kubelets are scraped over the network, so it needs no host path, host network or privilege and
+# Pod Security `restricted` holds. There is no kube-state-metrics and no node-exporter: both would cost pods
+# from the pod budget, and node-exporter needs host access that PSA forbids.
+# The endpoints, usernames and token come from the `grafana-cloud` Secret (ExternalSecret in manifests/).
+
+crds:
+  create: false
+
+image:
+  tag: v1.23.0
+
+# Replaces the chart's default rules, which also grant secrets, configmaps, events, services, ingresses and
+# the prometheus-operator CRDs. This config uses only pods (discovery), pods/log (tailing), nodes (discovery)
+# and nodes/metrics (kubelet and cAdvisor scrape). The chart merges `rules` and `clusterRules` into one
+# ClusterRole and breaks if either is empty, so the pod rules and the node rules are split between them.
+rbac:
+  rules:
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["pods/log"]
+      verbs: ["get"]
+  clusterRules:
+    - apiGroups: [""]
+      resources: ["nodes"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["nodes/metrics"]
+      verbs: ["get"]
+
+# Only Alloy's own HTTP port (readiness probe) is used, nothing scrapes it through a Service.
+service:
+  enabled: false
+
+global:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    fsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+
+controller:
+  type: deployment
+  replicas: 1
+  # Recreate, not a surge pod: two Alloys tailing the same pods would write every log line twice.
+  updateStrategy:
+    type: Recreate
+  volumes:
+    extra:
+      - name: storage
+        emptyDir:
+          sizeLimit: 256Mi
+
+configReloader:
+  resources:
+    requests:
+      cpu: 5m
+      memory: 16Mi
+    limits:
+      memory: 32Mi
+
+alloy:
+  enableReporting: false
+  extraEnv:
+    - name: GOMEMLIMIT
+      value: 400MiB
+  envFrom:
+    - secretRef:
+        name: grafana-cloud
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      memory: 512Mi
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  # The root filesystem is read-only; /tmp/alloy is the chart's default storage path (WAL, positions).
+  mounts:
+    extra:
+      - name: storage
+        mountPath: /tmp/alloy
+  configMap:
+    content: |-
+      // Every allowlisted metric below must back a dashboard or an alert. Add a name here only together with
+      // the panel or rule that uses it, and drop it when that goes away: the free tier holds 10k active series.
+
+      // ---- Logs: every pod, tailed through the API server (no host access) ----
+
+      discovery.kubernetes "pods" {
+      	role = "pod"
+      }
+
+      discovery.relabel "pod_logs" {
+      	targets = discovery.kubernetes.pods.targets
+
+      	rule {
+      		source_labels = ["__meta_kubernetes_pod_phase"]
+      		regex         = "Pending|Unknown"
+      		action        = "drop"
+      	}
+
+      	rule {
+      		source_labels = ["__meta_kubernetes_namespace"]
+      		target_label  = "namespace"
+      	}
+
+      	rule {
+      		source_labels = ["__meta_kubernetes_pod_name"]
+      		target_label  = "pod"
+      	}
+
+      	rule {
+      		source_labels = ["__meta_kubernetes_pod_container_name"]
+      		target_label  = "container"
+      	}
+      	// app.kubernetes.io/name wins over the older `app` label.
+      	rule {
+      		source_labels = ["__meta_kubernetes_pod_label_app"]
+      		regex         = "(.+)"
+      		target_label  = "app"
+      	}
+
+      	rule {
+      		source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+      		regex         = "(.+)"
+      		target_label  = "app"
+      	}
+
+      	rule {
+      		source_labels = ["namespace", "container"]
+      		separator     = "/"
+      		target_label  = "job"
+      	}
+      }
+
+      loki.source.kubernetes "pods" {
+      	targets    = discovery.relabel.pod_logs.output
+      	forward_to = [loki.write.grafana_cloud.receiver]
+      }
+
+      loki.write "grafana_cloud" {
+      	endpoint {
+      		url = sys.env("GRAFANA_CLOUD_LOKI_URL")
+
+      		basic_auth {
+      			username = sys.env("GRAFANA_CLOUD_LOKI_USER")
+      			password = sys.env("GRAFANA_CLOUD_TOKEN")
+      		}
+      	}
+      }
+
+      // ---- Metrics: kubelet and cAdvisor on every node, HTTPS 10250, with the pod's service-account token ----
+
+      discovery.kubernetes "nodes" {
+      	role = "node"
+      }
+
+      discovery.relabel "nodes" {
+      	targets = discovery.kubernetes.nodes.targets
+
+      	rule {
+      		source_labels = ["__meta_kubernetes_node_name"]
+      		target_label  = "node"
+      	}
+      }
+
+      // The kubelet serving certificate is not signed for the node IP, so the certificate is not verified.
+      // The token only goes to node IPs: the network policy allows 10250 to the workers subnet and nothing else.
+      prometheus.scrape "kubelet" {
+      	job_name        = "kubelet"
+      	targets         = discovery.relabel.nodes.output
+      	scheme          = "https"
+      	metrics_path    = "/metrics"
+      	scrape_interval = "60s"
+      	forward_to      = [prometheus.relabel.kubelet.receiver]
+
+      	authorization {
+      		type             = "Bearer"
+      		credentials_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      	}
+
+      	tls_config {
+      		insecure_skip_verify = true
+      	}
+      }
+
+      prometheus.scrape "cadvisor" {
+      	job_name        = "cadvisor"
+      	targets         = discovery.relabel.nodes.output
+      	scheme          = "https"
+      	metrics_path    = "/metrics/cadvisor"
+      	scrape_interval = "60s"
+      	forward_to      = [prometheus.relabel.cadvisor.receiver]
+
+      	authorization {
+      		type             = "Bearer"
+      		credentials_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      	}
+
+      	tls_config {
+      		insecure_skip_verify = true
+      	}
+      }
+
+      // kubelet: pod count per node and PVC usage (dashboards: node and volume overview; alert: volume nearly full).
+      prometheus.relabel "kubelet" {
+      	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+      	rule {
+      		source_labels = ["__name__"]
+      		regex         = "up|kubelet_running_pods|kubelet_volume_stats_used_bytes|kubelet_volume_stats_capacity_bytes"
+      		action        = "keep"
+      	}
+      }
+
+      // cAdvisor: container CPU and memory (dashboard: pod resources), OOM kills (alert, there are no
+      // restart counts without kube-state-metrics), node CPU, memory and root filesystem (dashboard and alert),
+      // node size (to turn the above into percentages).
+      prometheus.relabel "cadvisor" {
+      	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+      	rule {
+      		source_labels = ["__name__"]
+      		regex         = "up|container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_oom_events_total|container_fs_usage_bytes|container_fs_limit_bytes|machine_cpu_cores|machine_memory_bytes"
+      		action        = "keep"
+      	}
+      	// Keep per-container series and the node's own cgroup (id "/"). Drop the pause sandbox, per-pod
+      	// and per-systemd-slice cgroups: they duplicate the sum of the containers.
+      	rule {
+      		source_labels = ["__name__", "container", "id"]
+      		separator     = ";"
+      		regex         = "container_[a-z_]+;(|POD);.{2,}"
+      		action        = "drop"
+      	}
+      	// Filesystem usage is only wanted for the node, not for every container.
+      	rule {
+      		source_labels = ["__name__", "container"]
+      		separator     = ";"
+      		regex         = "container_fs_[a-z_]+;.+"
+      		action        = "drop"
+      	}
+      	// High-cardinality, no use on a dashboard.
+      	rule {
+      		regex  = "id|name|image"
+      		action = "labeldrop"
+      	}
+      }
+
+      // ---- Metrics: cloudflared tunnel health (port 2000, pods in the cloudflared namespace) ----
+
+      discovery.kubernetes "cloudflared" {
+      	role = "pod"
+
+      	namespaces {
+      		names = ["cloudflared"]
+      	}
+
+      	selectors {
+      		role  = "pod"
+      		label = "app.kubernetes.io/name=cloudflared"
+      	}
+      }
+
+      discovery.relabel "cloudflared" {
+      	targets = discovery.kubernetes.cloudflared.targets
+
+      	rule {
+      		source_labels = ["__meta_kubernetes_pod_container_port_number"]
+      		regex         = "2000"
+      		action        = "keep"
+      	}
+
+      	rule {
+      		source_labels = ["__meta_kubernetes_pod_name"]
+      		target_label  = "pod"
+      	}
+      }
+
+      prometheus.scrape "cloudflared" {
+      	job_name        = "cloudflared"
+      	targets         = discovery.relabel.cloudflared.output
+      	scrape_interval = "60s"
+      	forward_to      = [prometheus.relabel.cloudflared.receiver]
+      }
+
+      // Alert: tunnel down or erroring (up, ha_connections, request_errors). Dashboard: traffic by status code.
+      prometheus.relabel "cloudflared" {
+      	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+      	rule {
+      		source_labels = ["__name__"]
+      		regex         = "up|cloudflared_tunnel_ha_connections|cloudflared_tunnel_total_requests|cloudflared_tunnel_request_errors|cloudflared_tunnel_response_by_code"
+      		action        = "keep"
+      	}
+      }
+
+      // ---- Metrics: Alloy itself ----
+
+      prometheus.exporter.self "alloy" { }
+
+      prometheus.scrape "alloy" {
+      	job_name        = "alloy"
+      	targets         = prometheus.exporter.self.alloy.targets
+      	scrape_interval = "60s"
+      	forward_to      = [prometheus.relabel.alloy.receiver]
+      }
+
+      // Alert: Alloy down, or samples and log lines failing to ship. Dashboard: Alloy CPU and memory.
+      prometheus.relabel "alloy" {
+      	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+      	rule {
+      		source_labels = ["__name__"]
+      		regex         = "up|alloy_resources_process_cpu_seconds_total|alloy_resources_process_resident_memory_bytes|prometheus_remote_storage_samples_failed_total|loki_write_dropped_entries_total"
+      		action        = "keep"
+      	}
+
+      	rule {
+      		regex  = "url"
+      		action = "labeldrop"
+      	}
+      }
+
+      prometheus.remote_write "grafana_cloud" {
+      	endpoint {
+      		url = sys.env("GRAFANA_CLOUD_PROM_URL")
+
+      		basic_auth {
+      			username = sys.env("GRAFANA_CLOUD_PROM_USER")
+      			password = sys.env("GRAFANA_CLOUD_TOKEN")
+      		}
+      	}
+      }
