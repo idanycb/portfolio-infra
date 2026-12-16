@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -181,5 +183,26 @@ func TestLoginReportsLifetimeButNotTheToken(t *testing.T) {
 	}
 	if _, err := inf.jwtLogin("id-1", "bad"); err == nil || !strings.Contains(err.Error(), "invalid jwt") {
 		t.Errorf("bad token: %v", err)
+	}
+}
+
+func TestOnlyA401Or403CountsAsARefusal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err error
+		ok  bool
+	}{
+		"accepted":      {nil, false},
+		"401":           {&loginError{status: 401, msg: "invalid signature"}, true},
+		"403":           {&loginError{status: 403, msg: "audience not allowed"}, true},
+		"500":           {&loginError{status: 500, msg: "Something went wrong"}, false},
+		"400":           {&loginError{status: 400, msg: "bad request"}, false},
+		"network error": {errors.New("could not reach"), false},
+		"wrapped 403":   {fmt.Errorf("login: %w", &loginError{status: 403}), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if r := refusal(tc.err); r.ok != tc.ok {
+				t.Errorf("refusal(%v).ok = %v, want %v", tc.err, r.ok, tc.ok)
+			}
+		})
 	}
 }

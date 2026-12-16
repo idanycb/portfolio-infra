@@ -241,6 +241,28 @@ func decodeJWT(token string) (kid string, claims jwtClaims, err error) {
 	return header.Kid, claims, json.Unmarshal(p, &claims)
 }
 
+// loginError is a login Infisical answered with a non-2xx status.
+type loginError struct {
+	status int
+	msg    string
+}
+
+func (e *loginError) Error() string { return fmt.Sprintf("HTTP %d: %.200s", e.status, e.msg) }
+
+// refusal judges a login that must be refused. Only 401 or 403 counts: a 5xx or a network error
+// says nothing about whether Infisical checked the token.
+func refusal(err error) result {
+	var le *loginError
+	switch {
+	case err == nil:
+		return fail("Infisical accepted it")
+	case errors.As(err, &le) && (le.status == http.StatusUnauthorized || le.status == http.StatusForbidden):
+		return pass("refused: " + le.Error())
+	default:
+		return fail("not a refusal (want 401 or 403): " + err.Error())
+	}
+}
+
 // jwtLogin tries a login and returns the access token's lifetime. The token itself is dropped.
 func (i *infisical) jwtLogin(identity, jwt string) (time.Duration, error) {
 	status, body, err := i.call(http.MethodPost, "/api/v1/auth/jwt-auth/login", map[string]string{"identityId": identity, "jwt": jwt})
@@ -250,7 +272,7 @@ func (i *infisical) jwtLogin(identity, jwt string) (time.Duration, error) {
 	if status/100 != 2 {
 		var e struct{ Message string }
 		json.Unmarshal(body, &e)
-		return 0, fmt.Errorf("HTTP %d: %.200s", status, or(e.Message, string(body)))
+		return 0, &loginError{status: status, msg: or(e.Message, string(body))}
 	}
 	var res struct {
 		AccessToken string  `json:"accessToken"`
@@ -433,10 +455,8 @@ func cmdInfisicalJWTCheck(o opts) error {
 			if err != nil {
 				return errLines("kubectl create token failed:", err)
 			}
-			if _, err := s.inf.jwtLogin(s.identity, t); err == nil {
-				return fail("Infisical accepted it")
-			}
-			return pass("refused")
+			_, err = s.inf.jwtLogin(s.identity, t)
+			return refusal(err)
 		}
 	}
 	c.check("login: a token with another audience is refused", refused(refresherSA, "kubernetes-not-infisical"))
