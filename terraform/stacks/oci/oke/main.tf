@@ -18,6 +18,10 @@ locals {
   # A 2-OCPU A1 node has two VNICs, so (2 - 1) * 31 pods; see docs/ARCHITECTURE.md "Pod budget".
   max_pods_per_node = 31
 
+  # Created by bootstrap/oci (kms.tf), whose state this stack cannot read, so the key is found by name.
+  kms_vault_name = "oke-vault"
+  kms_key_name   = "oke-secrets-key"
+
   availability_domains = sort(data.oci_identity_availability_domains.this.availability_domains[*].name)
 
   # Read only when the node pool is created: image_id is ignored afterwards and `infra nodes-update` rolls new images.
@@ -62,12 +66,59 @@ data "oci_containerengine_node_pool_option" "this" {
   should_list_all_patch_versions = true
 }
 
+# Needs the runner's `inspect vaults` and `inspect keys` in app. Exactly one active vault and one enabled key,
+# or the plan stops here rather than creating a cluster whose Secrets are encrypted with the wrong key or not at all.
+data "oci_kms_vaults" "secrets" {
+  compartment_id = local.network.compartment_ids.app
+
+  filter {
+    name   = "display_name"
+    values = [local.kms_vault_name]
+  }
+  filter {
+    name   = "state"
+    values = ["ACTIVE"]
+  }
+
+  lifecycle {
+    postcondition {
+      condition     = length(self.vaults) == 1
+      error_message = "Expected exactly one active vault named ${local.kms_vault_name} in the app compartment. Apply bootstrap/oci first (it creates the vault and key)."
+    }
+  }
+}
+
+data "oci_kms_keys" "secrets" {
+  compartment_id      = local.network.compartment_ids.app
+  management_endpoint = data.oci_kms_vaults.secrets.vaults[0].management_endpoint
+
+  filter {
+    name   = "display_name"
+    values = [local.kms_key_name]
+  }
+  filter {
+    name   = "state"
+    values = ["ENABLED"]
+  }
+
+  lifecycle {
+    postcondition {
+      condition     = length(self.keys) == 1
+      error_message = "Expected exactly one enabled key named ${local.kms_key_name} in vault ${local.kms_vault_name}. Apply bootstrap/oci first, and do not disable the key."
+    }
+  }
+}
+
 resource "oci_containerengine_cluster" "this" {
   compartment_id     = local.network.compartment_ids.app
   name               = local.name
   type               = "BASIC_CLUSTER"
   kubernetes_version = var.kubernetes_version
   vcn_id             = local.network.vcn_id
+
+  # Kubernetes Secrets in etcd are encrypted with our own key; the cluster principal's grant is in bootstrap/oci.
+  # Deleting the key makes the Secrets unreadable and the cluster unrecoverable. Set at creation only.
+  kms_key_id = data.oci_kms_keys.secrets.keys[0].id
 
   endpoint_config {
     subnet_id            = local.network.subnet_ids.control_plane

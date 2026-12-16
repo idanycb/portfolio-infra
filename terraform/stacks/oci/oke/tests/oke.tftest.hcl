@@ -36,6 +36,24 @@ mock_provider "oci" {
     }
   }
 
+  override_data {
+    target = data.oci_kms_vaults.secrets
+    values = {
+      vaults = [
+        { id = "ocid1.vault.oc1..oke", display_name = "oke-vault", state = "ACTIVE", management_endpoint = "https://mock-management.kms.us-chicago-1.oraclecloud.com" },
+      ]
+    }
+  }
+
+  override_data {
+    target = data.oci_kms_keys.secrets
+    values = {
+      keys = [
+        { id = "ocid1.key.oc1..oke-secrets", display_name = "oke-secrets-key", state = "ENABLED", vault_id = "ocid1.vault.oc1..oke" },
+      ]
+    }
+  }
+
   override_resource {
     target = oci_containerengine_cluster.this
     values = {
@@ -121,6 +139,28 @@ run "cluster_is_private_basic_vcn_native" {
     condition     = output.private_endpoint == "10.10.1.10:6443" && output.cluster_id == "ocid1.cluster.oc1..mock" && output.kubernetes_version == "v1.35.2"
     error_message = "Outputs must expose cluster_id, kubernetes_version and private_endpoint."
   }
+}
+
+run "secrets_are_encrypted_with_our_key" {
+  command = apply
+
+  assert {
+    condition     = oci_containerengine_cluster.this.kms_key_id == "ocid1.key.oc1..oke-secrets"
+    error_message = "SECRETS: kms_key_id must be the OCID of the key found in the app compartment's vault, so Kubernetes Secrets are encrypted with our own key."
+  }
+}
+
+run "rejects_missing_key" {
+  command = plan
+
+  override_data {
+    target = data.oci_kms_keys.secrets
+    values = {
+      keys = []
+    }
+  }
+
+  expect_failures = [data.oci_kms_keys.secrets]
 }
 
 run "nodes_fit_always_free_a1" {
