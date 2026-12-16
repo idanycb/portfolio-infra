@@ -45,12 +45,12 @@ resource "oci_limits_quota" "tunnel_functions" {
   freeform_tags  = var.freeform_tags
 
   statements = [
-    "set functions quota application-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
-    "set functions quota application-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
-    "set functions quota function-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
-    "set functions quota function-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
-    "zero functions quota provisioned-concurrency-mb in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
-    "zero functions quota provisioned-concurrency-mb in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+    "set faas quota application-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "set faas quota application-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+    "set faas quota function-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "set faas quota function-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+    "zero faas quota provisioned-concurrency-mb in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "zero faas quota provisioned-concurrency-mb in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
   ]
 
   depends_on = [module.compartments]
