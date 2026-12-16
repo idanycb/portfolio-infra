@@ -37,7 +37,7 @@ func init() {
 		{"rotate-secret", "[-y]", "Create or rotate the OCI credentials CI signs in with", cmdRotateSecret},
 		{"cloudflare-check", "", "Compare cloudflare.yaml with the live Cloudflare account (read-only, uses cf)", cmdCloudflareCheck},
 		{"cloudflare-apply", "[-y]", "Create the tunnel and set its ingress from cloudflare.yaml (asks first unless -y, uses cf)", cmdCloudflareApply},
-		{"cloudflare-token", "[-y]", "Create the tunnel-only Cloudflare API token, store it as a new version in OCI Vault, delete the tokens it replaces (uses cf)", cmdCloudflareToken},
+		{"cloudflare-token", "[-y]", "Read a dashboard-created tunnel-only Cloudflare API token (hidden prompt or stdin), check it, store it as a new version in OCI Vault", cmdCloudflareToken},
 		{"functions-push", "", "Build the two function images for arm64 and push them to OCIR; prints the digest references for the tunnel-token stack", cmdFunctionsPush},
 		{"tunnel-rotate", "[-y]", "Rotate the tunnel token in OCI Vault now and wait for the outcome", cmdTunnelRotate},
 		{"tunnel", "", "Open a Bastion port forward to the private Kubernetes API and keep it up until Ctrl-C", cmdTunnel},

@@ -3,6 +3,10 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,25 +80,14 @@ elif [ "$2" = output ]; then
 fi
 `
 
-const fakeTunnelCF = `#!/bin/sh
-echo "cf $*" >> "$CALLS"
-case "$*" in
-  "accounts tokens permission-groups list") echo '[{"id":"g1","name":"Cloudflare Tunnel Read"},{"id":"g2","name":"Cloudflare Tunnel Write"},{"id":"g3","name":"Zone Read"}]' ;;
-  "accounts tokens list --per-page 50") echo '[{"id":"old1","name":"vault-tunnel-rotate-20260101T000000Z"},{"id":"other","name":"unrelated-token"}]' ;;
-  "accounts tokens create --name "*) printf '%s' "$7" > "$STATE/policies"; echo "{\"id\":\"new1\",\"name\":\"$5\",\"value\":\"cfut_SECRETVALUE\"}" ;;
-  "accounts tokens delete "*" --force") ;;
-  *) echo "unexpected: $*" >&2; exit 1 ;;
-esac
-`
-
-// tunnelRepo is repo with the tunnel-token stack and fake oci, terraform and cf. state is the fakes' memory.
+// tunnelRepo is repo with the tunnel-token stack and fake oci and terraform. state is the fakes' memory.
 func tunnelRepo(t *testing.T) (calls, state string) {
 	t.Helper()
 	calls = repo(t)
 	bin := filepath.Dir(calls)
 	os.MkdirAll("terraform/stacks/oci/tunnel-token", 0o755)
 	os.WriteFile("terraform/stacks/oci/tunnel-token/versions.tf", []byte("terraform {\n  backend \"oci\" {}\n}\n"), 0o644)
-	for name, body := range map[string]string{"oci": fakeTunnelOCI, "terraform": fakeTunnelTerraform, "cf": fakeTunnelCF} {
+	for name, body := range map[string]string{"oci": fakeTunnelOCI, "terraform": fakeTunnelTerraform} {
 		os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755)
 	}
 	state = t.TempDir()
@@ -131,18 +124,40 @@ func put(t *testing.T, state string, n string) (secretID string, content string)
 	return body.SecretID, string(raw)
 }
 
-func TestCloudflareTokenStoresATunnelOnlyTokenInVaultAndDeletesTheOlderOnes(t *testing.T) {
+// cfAPI fakes the Cloudflare API. verify is the status the token reports; tunnelCode is the tunnel GET's status.
+func cfAPI(t *testing.T, verify string, tunnelCode int) (hits *[]string) {
+	t.Helper()
+	hits = &[]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*hits = append(*hits, r.URL.Path+" "+r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/client/v4/accounts/acct/tokens/verify":
+			fmt.Fprintf(w, `{"success":true,"result":{"id":"x","status":%q}}`, verify)
+		case "/client/v4/accounts/acct/cfd_tunnel/tun-1":
+			w.WriteHeader(tunnelCode)
+			fmt.Fprint(w, `{"success":true,"result":{"id":"tun-1"}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	setVar(t, &cloudflareAPI, srv.URL)
+	return hits
+}
+
+func giveToken(t *testing.T, s string) { setVar(t, &tokenInput, io.Reader(strings.NewReader(s))) }
+
+func TestCloudflareTokenChecksThenStoresTheTokenReadFromStdin(t *testing.T) {
 	calls, state := tunnelRepo(t)
-	if err := cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation); err != nil {
+	hits := cfAPI(t, "active", 200)
+	giveToken(t, "  cfut_SECRETVALUE\n")
+	var err error
+	out := captureStderr(t, func() { err = cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation) })
+	if err != nil {
 		t.Fatal(err)
 	}
-	var policies []tokenPolicy
-	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(state, "policies"))), &policies); err != nil {
-		t.Fatal(err)
-	}
-	if len(policies) != 1 || len(policies[0].PermissionGroups) != 2 || policies[0].PermissionGroups[0]["id"] != "g1" || policies[0].PermissionGroups[1]["id"] != "g2" ||
-		len(policies[0].Resources) != 1 || policies[0].Resources["com.cloudflare.api.account.acct"] != "*" {
-		t.Errorf("policies = %+v, want the two tunnel groups on the account only", policies)
+	if len(*hits) != 2 || (*hits)[0] != "/client/v4/accounts/acct/tokens/verify Bearer cfut_SECRETVALUE" || !strings.HasPrefix((*hits)[1], "/client/v4/accounts/acct/cfd_tunnel/tun-1 Bearer cfut_SECRETVALUE") {
+		t.Errorf("hits = %v", *hits)
 	}
 	secretID, content := put(t, state, "1")
 	var got apiTokenSecret
@@ -150,59 +165,63 @@ func TestCloudflareTokenStoresATunnelOnlyTokenInVaultAndDeletesTheOlderOnes(t *t
 		t.Errorf("secret %s = %q (%v)", secretID, content, err)
 	}
 	log := readFile(t, calls)
-	if !strings.Contains(log, "cf accounts tokens delete old1 --force") {
-		t.Errorf("the older token was not deleted:\n%s", log)
-	}
-	if strings.Contains(log, "delete new1") || strings.Contains(log, "delete other") {
-		t.Errorf("deleted a token it must keep:\n%s", log)
-	}
 	if strings.Contains(log, "cfut_SECRETVALUE") || !strings.Contains(log, "--from-json file:///dev/stdin") {
 		t.Errorf("the token reached a command line:\n%s", log)
 	}
+	if strings.Contains(out, "cfut_SECRETVALUE") || !strings.Contains(out, "Delete it in the dashboard") {
+		t.Errorf("output:\n%s", out)
+	}
 }
 
-func TestCloudflareTokenDeletesTheNewTokenWhenVaultRefusesIt(t *testing.T) {
+func TestCloudflareTokenRejectsABadTokenBeforeWriting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		input, verify string
+		code          int
+		want          string
+	}{
+		"empty":      {"  \n", "active", 200, "no token"},
+		"not active": {"cfut_SECRETVALUE", "expired", 200, "not active"},
+		"tunnel 403": {"cfut_SECRETVALUE", "active", 403, "403"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, state := tunnelRepo(t)
+			cfAPI(t, tc.verify, tc.code)
+			giveToken(t, tc.input)
+			var err error
+			out := captureStderr(t, func() { err = cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation) })
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "cfut_SECRETVALUE") || strings.Contains(out, "cfut_SECRETVALUE") {
+				t.Errorf("the token leaked: %v\n%s", err, out)
+			}
+			if _, statErr := os.Stat(filepath.Join(state, "put-1")); statErr == nil {
+				t.Error("wrote to Vault")
+			}
+		})
+	}
+}
+
+func TestCloudflareTokenNeedsTheStackFirstAndAsksBeforeWriting(t *testing.T) {
 	calls, state := tunnelRepo(t)
-	os.WriteFile(filepath.Join(state, "vault-fail"), nil, 0o644)
-	err := cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation)
-	if err == nil || !strings.Contains(err.Error(), "new token deleted") {
-		t.Fatalf("err = %v", err)
-	}
-	log := readFile(t, calls)
-	if !strings.Contains(log, "cf accounts tokens delete new1 --force") || strings.Contains(log, "delete old1") {
-		t.Errorf("want the new token deleted and the old one kept:\n%s", log)
-	}
-}
-
-func TestCloudflareTokenNeedsTheStackAndTheTunnelPermissionsBeforeCreatingAnything(t *testing.T) {
-	calls, _ := tunnelRepo(t)
+	cfAPI(t, "active", 200)
 	t.Setenv("NOSTACK", "1")
+	giveToken(t, "cfut_SECRETVALUE")
 	if err := cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation); err == nil || !strings.Contains(err.Error(), "tunnel-token") {
 		t.Errorf("no stack: %v", err)
 	}
-	if strings.Contains(readFile(t, calls), "tokens create") {
-		t.Errorf("created a token without a place to store it:\n%s", readFile(t, calls))
-	}
-
 	t.Setenv("NOSTACK", "")
-	groups := &tunnelPermissions
-	setVar(t, groups, []string{"Cloudflare Tunnel Read", "No Such Permission"})
-	if err := cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation); err == nil || !strings.Contains(err.Error(), "No Such Permission") {
-		t.Errorf("unknown permission: %v", err)
-	}
-	if strings.Contains(readFile(t, calls), "tokens create") {
-		t.Errorf("created a token with a missing permission group:\n%s", readFile(t, calls))
-	}
-}
-
-func TestCloudflareTokenAsksFirstAndRefusesInCI(t *testing.T) {
-	calls, _ := tunnelRepo(t)
+	giveToken(t, "cfut_SECRETVALUE")
 	if err := cloudflareToken(opts{cloud: "oci"}, stubFoundation); err == nil {
 		t.Fatal("want a refusal without -y or a terminal")
 	}
-	if strings.Contains(readFile(t, calls), "tokens create") {
-		t.Errorf("created a token without approval:\n%s", readFile(t, calls))
+	if _, err := os.Stat(filepath.Join(state, "put-1")); err == nil {
+		t.Errorf("wrote without approval:\n%s", readFile(t, calls))
 	}
+}
+
+func TestCloudflareTokenRefusesInCI(t *testing.T) {
+	calls, _ := tunnelRepo(t)
 	os.Remove(calls)
 	t.Setenv("CI", "true")
 	if err := dispatch([]string{"cloudflare-token", "-y"}); err == nil || !strings.Contains(err.Error(), "CI") {
