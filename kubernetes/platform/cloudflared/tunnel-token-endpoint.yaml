@@ -7,4 +7,4 @@ metadata:
   name: tunnel-token-endpoint
   namespace: cloudflared
 data:
-  host: REPLACE_WITH_TUNNEL_TOKEN_GATEWAY_HOST
+  host: a64hakkra2z37uozwb3pvseskq.apigateway.us-chicago-1.oci.customer-oci.com
