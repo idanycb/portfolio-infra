@@ -1,8 +1,9 @@
 locals {
 
-  state_bucket   = "target.bucket.name = '${var.state_bucket_name}'"
-  ci_runs_bucket = "target.bucket.name = '${var.ci_runs_bucket_name}'"
-  local_bucket   = "target.bucket.name = '${var.local_state_bucket_name}'"
+  state_bucket      = "target.bucket.name = '${var.state_bucket_name}'"
+  ci_runs_bucket    = "target.bucket.name = '${var.ci_runs_bucket_name}'"
+  local_bucket      = "target.bucket.name = '${var.local_state_bucket_name}'"
+  oke_key_condition = "target.key.id = '${oci_kms_key.oke_secrets.id}'"
 
   runner_grants = [
     { permission = "inspect compartments", scope = "compartment ${var.parent_compartment_name}" },
@@ -22,6 +23,13 @@ locals {
     { permission = "use vnics", scope = "compartment app" },
     { permission = "use private-ips", scope = "compartment app" },
     { permission = "use network-security-groups", scope = "compartment app" },
+
+    # The oke stack finds the Secrets encryption key by name (ListVaults, ListKeys) and the cluster creator needs
+    # `read keys` on that key to set kms_key_id: https://docs.oracle.com/iaas/Content/ContEng/Concepts/contengpolicyconfig.htm
+    # Never `use` or `manage`: nothing but bootstrap may change, disable or schedule the key for deletion.
+    { permission = "inspect vaults", scope = "compartment app" },
+    { permission = "inspect keys", scope = "compartment app" },
+    { permission = "read keys", scope = "compartment app", conditions = [local.oke_key_condition] },
 
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.state_bucket] },
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.state_bucket] },
@@ -76,6 +84,9 @@ locals {
     "Allow any-user to manage instances in compartment app where all { request.principal.type = 'cluster' }",
     "Allow any-user to use private-ips in compartment network where all { request.principal.type = 'cluster' }",
     "Allow any-user to use network-security-groups in compartment network where all { request.principal.type = 'cluster' }",
+    # Encrypts and decrypts the cluster's Secrets with our key, and only that key (Oracle's documented form):
+    # https://docs.oracle.com/iaas/Content/ContEng/Tasks/contengencryptingdata.htm
+    "Allow any-user to use keys in compartment app where all { request.principal.type = 'cluster', ${local.oke_key_condition} }",
   ]
 
   tunnel_secret_api    = "target.secret.name = 'cloudflare-api-token'"
@@ -136,7 +147,7 @@ module "policies" {
       }
       "OKE-CLUSTER-POLICY" = {
         name           = "oke-cluster-policy"
-        description    = "Lets the OKE cluster in app manage its nodes and pod VNICs on the VCN in network."
+        description    = "Lets the OKE cluster in app manage its nodes and pod VNICs on the VCN in network, and use the Secrets encryption key."
         compartment_id = local.compartment_keys.parent
         statements     = local.oke_cluster_statements
         freeform_tags  = var.freeform_tags
