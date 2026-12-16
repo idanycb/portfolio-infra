@@ -30,6 +30,9 @@ jobs:
   stacks:
     name: Find stacks
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # to tell a merged PR from a direct push
     outputs:
       all: ${{ steps.find.outputs.all }}
       deploy: ${{ steps.find.outputs.deploy }}
@@ -44,9 +47,23 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
           INPUT_STACK: ${{ inputs.stack }}
         run: |
           shopt -s nullglob dotglob
+          # Only pull requests drive CI. A push to main runs only when it is the merge of a PR into main;
+          # a direct push (an operator applying locally) runs nothing. Merges still run as push events,
+          # because the OCI federation trusts only refs/heads/main.
+          if [[ "$EVENT" == push ]]; then
+            merged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+              --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | length')"
+            if [[ "$merged" == 0 ]]; then
+              echo "::notice::Direct push to main, not a merged pull request: nothing to validate or deploy."
+              echo "all=[]" >> "$GITHUB_OUTPUT"
+              echo "deploy=[]" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           all=()
           deploy=()
           for dir in terraform/stacks/oci/*/; do
