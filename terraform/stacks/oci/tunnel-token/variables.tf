@@ -29,21 +29,21 @@ variable "cluster_issuer" {
 }
 
 variable "rotate_image" {
-  description = "Full OCIR reference of the rotation function image with its digest, as `infra functions-push` prints it."
+  description = "Full OCIR reference of the rotation function image as repo:tag@sha256:digest, as `infra functions-push` prints it."
   type        = string
 
   validation {
-    condition     = can(regex("@sha256:[0-9a-f]{64}$", var.rotate_image))
-    error_message = "rotate_image must end in @sha256:<digest>. Run infra functions-push and paste the reference it prints."
+    condition     = can(regex("^[^@]+:[^:@/]+@sha256:[0-9a-f]{64}$", var.rotate_image))
+    error_message = "rotate_image must be <repo>:<tag>@sha256:<digest>. Run infra functions-push and paste the reference it prints."
   }
 }
 
 variable "token_image" {
-  description = "Full OCIR reference of the delivery function image with its digest, as `infra functions-push` prints it."
+  description = "Full OCIR reference of the delivery function image as repo:tag@sha256:digest, as `infra functions-push` prints it."
   type        = string
 
   validation {
-    condition     = can(regex("@sha256:[0-9a-f]{64}$", var.token_image))
-    error_message = "token_image must end in @sha256:<digest>. Run infra functions-push and paste the reference it prints."
+    condition     = can(regex("^[^@]+:[^:@/]+@sha256:[0-9a-f]{64}$", var.token_image))
+    error_message = "token_image must be <repo>:<tag>@sha256:<digest>. Run infra functions-push and paste the reference it prints."
   }
 }

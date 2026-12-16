@@ -113,7 +113,7 @@ func cmdFunctionsPush(o opts) error {
 		if m == nil {
 			return fmt.Errorf("docker push of %s printed no digest; read it with: docker inspect --format '{{index .RepoDigests 0}}' %s", img.Name, tagged)
 		}
-		refs[img.TFVar] = fmt.Sprintf("%s/%s/%s@%s", host, ns, img.Name, m[1])
+		refs[img.TFVar] = fmt.Sprintf("%s/%s/%s:%s@%s", host, ns, img.Name, tag, m[1])
 	}
 
 	okf("Pushed both images.")

@@ -73,8 +73,8 @@ variables {
   oci_profile    = "MOCK"
   tenancy_ocid   = "ocid1.tenancy.oc1..mock"
   cluster_issuer = "https://kubernetes.default.svc.cluster.local"
-  rotate_image   = "us-chicago-1.ocir.io/ns/tunnel-rotate@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-  token_image    = "us-chicago-1.ocir.io/ns/tunnel-token@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  rotate_image   = "us-chicago-1.ocir.io/ns/tunnel-rotate:20260101-000000@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  token_image    = "us-chicago-1.ocir.io/ns/tunnel-token:20260101-000000@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 }
 
 run "gateway_is_private_in_the_functions_subnet" {
@@ -253,7 +253,8 @@ run "functions_are_small_arm_functions_in_the_functions_subnet" {
   assert {
     condition = (
       oci_functions_function.rotate.display_name == "tunnel-rotate" &&
-      oci_functions_function.rotate.image == var.rotate_image &&
+      oci_functions_function.rotate.image == "us-chicago-1.ocir.io/ns/tunnel-rotate:20260101-000000" &&
+      oci_functions_function.rotate.image_digest == "sha256:1111111111111111111111111111111111111111111111111111111111111111" &&
       oci_functions_function.rotate.memory_in_mbs == "256" &&
       oci_functions_function.rotate.config == tomap({ VAULT_ID = "ocid1.vault.oc1..mock", SECRET_COMPARTMENT_ID = "ocid1.compartment.oc1..tunnel" })
     )
@@ -263,7 +264,8 @@ run "functions_are_small_arm_functions_in_the_functions_subnet" {
   assert {
     condition = (
       oci_functions_function.token.display_name == "tunnel-token" &&
-      oci_functions_function.token.image == var.token_image &&
+      oci_functions_function.token.image == "us-chicago-1.ocir.io/ns/tunnel-token:20260101-000000" &&
+      oci_functions_function.token.image_digest == "sha256:2222222222222222222222222222222222222222222222222222222222222222" &&
       oci_functions_function.token.memory_in_mbs == "256" &&
       oci_functions_function.token.config == tomap({ VAULT_ID = "ocid1.vault.oc1..mock" })
     )

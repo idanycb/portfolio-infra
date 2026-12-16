@@ -1,5 +1,10 @@
 locals {
   function_memory_mb = 256
+
+  # The Functions API takes the image as repo:tag and the digest as a separate field; it rejects a repo@sha256 name.
+  # The variables hold repo:tag@sha256:digest, so the pull is pinned and the name stays valid.
+  rotate_image_parts = split("@", var.rotate_image)
+  token_image_parts  = split("@", var.token_image)
 }
 
 # Always Free: one application and one function per compartment, no provisioned concurrency (bootstrap quotas).
@@ -25,7 +30,8 @@ resource "oci_functions_application" "delivery" {
 resource "oci_functions_function" "rotate" {
   application_id     = oci_functions_application.rotate.id
   display_name       = "tunnel-rotate"
-  image              = var.rotate_image
+  image              = local.rotate_image_parts[0]
+  image_digest       = local.rotate_image_parts[1]
   memory_in_mbs      = local.function_memory_mb
   timeout_in_seconds = 60
   freeform_tags      = local.tags
@@ -40,7 +46,8 @@ resource "oci_functions_function" "rotate" {
 resource "oci_functions_function" "token" {
   application_id     = oci_functions_application.delivery.id
   display_name       = "tunnel-token"
-  image              = var.token_image
+  image              = local.token_image_parts[0]
+  image_digest       = local.token_image_parts[1]
   memory_in_mbs      = local.function_memory_mb
   timeout_in_seconds = 30
   freeform_tags      = local.tags

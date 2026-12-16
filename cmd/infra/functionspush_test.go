@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -40,10 +41,10 @@ func TestFunctionsPushBuildsForArmPushesWithTheSessionTokenAndPrintsDigestRefs(t
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`"rotate_image": "eu-frankfurt-1.ocir.io/ns1/tunnel-rotate@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`,
-		`"token_image": "eu-frankfurt-1.ocir.io/ns1/tunnel-token@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`,
+		`"rotate_image": "eu-frankfurt-1.ocir.io/ns1/tunnel-rotate:\d{8}-\d{6}@sha256:a{64}"`,
+		`"token_image": "eu-frankfurt-1.ocir.io/ns1/tunnel-token:\d{8}-\d{6}@sha256:b{64}"`,
 	} {
-		if !strings.Contains(out, want) {
+		if !regexp.MustCompile(want).MatchString(out) {
 			t.Errorf("stdout lacks %s:\n%s", want, out)
 		}
 	}
