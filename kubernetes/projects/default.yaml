@@ -1,0 +1,15 @@
+# Argo CD creates this project itself and can't delete it, so it is emptied instead: no repository, no
+# destination and no kind. An Application that still says `project: default` can't sync anything.
+# Every list is written out because kubectl apply only changes the fields it sets (the stock project
+# allows everything).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: default
+  namespace: argocd
+spec:
+  description: Locked down. Use root, platform or workloads.
+  sourceRepos: []
+  destinations: []
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist: []

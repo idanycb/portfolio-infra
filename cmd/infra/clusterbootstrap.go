@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// cluster-bootstrap: secret zero, Argo CD, root app. Safe to run again at any point.
+// cluster-bootstrap: secret zero, Argo CD, projects, root app. Safe to run again at any point.
 
 const storeFile = "kubernetes/platform/external-secrets-config/clustersecretstore.yaml"
 
@@ -296,7 +296,43 @@ func installArgoCD() error {
 	return err
 }
 
+// cmdClusterProjects applies the Argo CD projects and then the root app. Argo CD never syncs the projects (a
+// commit that can widen a project defeats it), so this is how a change under kubernetes/projects reaches the
+// cluster. The root app comes along because its project has to exist first, and it is the one object that
+// moves from the default project to root when the projects are first introduced.
+func cmdClusterProjects(o opts) error {
+	if err := noArgs(o); err != nil {
+		return err
+	}
+	if err := requireCmd("kubectl"); err != nil {
+		return err
+	}
+	closeCluster, err := clusterAccess(o)
+	if err != nil {
+		return err
+	}
+	defer closeCluster()
+	return applyRoot()
+}
+
+// applyProjects applies kubernetes/projects. It runs before the root app, whose project must exist first, and
+// it empties the default project that Argo CD creates with every right.
+func applyProjects() error {
+	logf("Applying the Argo CD projects")
+	if _, err := kube("wait", "--for=condition=Established", "--timeout=60s", "crd/appprojects.argoproj.io"); err != nil {
+		return err
+	}
+	if _, err := kube("apply", "-k", filepath.Join(k8sDir, "projects")); err != nil {
+		return err
+	}
+	okf("Projects root, platform, workloads applied; default is empty.")
+	return nil
+}
+
 func applyRoot() error {
+	if err := applyProjects(); err != nil {
+		return err
+	}
 	logf("Applying the root app")
 	if _, err := kube("apply", "-f", filepath.Join(k8sDir, "root.yaml")); err != nil {
 		return err
