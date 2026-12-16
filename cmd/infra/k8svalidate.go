@@ -119,6 +119,7 @@ func cmdK8sValidate(o opts) error {
 						return err
 					}
 					b.Write(data)
+					b.WriteString("\n---\n")
 				}
 				rendered = b.String()
 			}
