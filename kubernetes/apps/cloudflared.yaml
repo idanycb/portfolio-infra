@@ -14,6 +14,13 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: cloudflared
+  # tunnel-token-watcher owns this annotation after the first sync; without this Argo CD would reset it to 0.
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: cloudflared
+      jsonPointers:
+        - /spec/template/metadata/annotations/infra.danycb.com~1tunnel-token-version
   syncPolicy:
     automated:
       prune: true
@@ -21,6 +28,7 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
+      - RespectIgnoreDifferences=true
     managedNamespaceMetadata:
       labels:
         pod-security.kubernetes.io/enforce: restricted
