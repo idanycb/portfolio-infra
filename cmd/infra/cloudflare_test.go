@@ -232,21 +232,6 @@ func TestRepoConfigIsValid(t *testing.T) {
 	}
 }
 
-func TestParseTunnelToken(t *testing.T) {
-	for in, want := range map[string]string{
-		"eyJhIjoiYiJ9\n":            "eyJhIjoiYiJ9",
-		`"eyJhIjoiYiJ9"` + "\n":     "eyJhIjoiYiJ9",
-		`{"result":"eyJhIjoiYiJ9"}`: "eyJhIjoiYiJ9",
-	} {
-		if got, err := parseTunnelToken(in); err != nil || got != want {
-			t.Errorf("parseTunnelToken(%q) = %q, %v", in, got, err)
-		}
-	}
-	if _, err := parseTunnelToken(`""`); err == nil {
-		t.Error("empty token accepted")
-	}
-}
-
 // A fake cf whose tunnel and ingress persist in $STATE between runs.
 const statefulCF = `#!/bin/sh
 echo "cf $*" >> "$CALLS"
@@ -260,7 +245,6 @@ case "$*" in
   "tunnels create --body "*) touch "$STATE/tunnel"; echo '{"id":"tun-1","name":"portfolio","token":"SUPERSECRETTOKEN"}' ;;
   "tunnels config get tun-1") if [ -f "$STATE/ingress" ]; then cat "$STATE/ingress"; else echo '{"config":null}'; fi ;;
   "tunnels config update tun-1 --body "*) printf '%s' "$6" > "$STATE/ingress"; echo '{}' ;;
-  "tunnels token get tun-1") echo '"SUPERSECRETTOKEN"' ;;
   "dns records list --zone zone1 --per-page 1000")
     echo '[{"id":"r1","type":"CNAME","name":"send.example.com","content":"send.mail.net","proxied":false},{"id":"r2","type":"TXT","name":"example.com","content":"\"v=spf1 -all\"","proxied":false},{"id":"r3","type":"TXT","name":"resend._domainkey.example.com","content":"p=MIGf","proxied":false}]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -412,9 +396,5 @@ func TestFoundationNeedsExactlyOneTunnel(t *testing.T) {
 	want := foundation{AccountID: "acct", ZoneID: "zone1", ZoneName: "example.com", TunnelID: "tun-1"}
 	if err != nil || f != want {
 		t.Errorf("foundation = %+v, %v", f, err)
-	}
-	tok, err := cloudflareTunnelToken()
-	if err != nil || tok != "SUPERSECRETTOKEN" {
-		t.Errorf("token = %q, %v", tok, err)
 	}
 }

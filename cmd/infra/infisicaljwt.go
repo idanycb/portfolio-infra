@@ -41,6 +41,7 @@ type signingKeys struct {
 	Issuer string
 	Kids   []string
 	PEMs   []string
+	JWKs   []jwk
 }
 
 type jwk struct {
@@ -112,6 +113,7 @@ func parseSigningKeys(discovery, jwks []byte) (signingKeys, error) {
 		}
 		out.Kids = append(out.Kids, k.Kid)
 		out.PEMs = append(out.PEMs, p)
+		out.JWKs = append(out.JWKs, k)
 	}
 	return out, nil
 }
@@ -266,7 +268,7 @@ func (i *infisical) jwtLogin(identity, jwt string) (time.Duration, error) {
 	return time.Duration(res.ExpiresIn) * time.Second, nil
 }
 
-// infisicalSetup is what infisical-keys, the check and cluster-bootstrap share.
+// infisicalSetup is what cluster-keys, the check and cluster-bootstrap share.
 type infisicalSetup struct {
 	inf      *infisical
 	identity string
@@ -340,7 +342,9 @@ func (s *infisicalSetup) registerKeys(o opts) error {
 	return nil
 }
 
-func cmdInfisicalKeys(o opts) error {
+// cmdClusterKeys makes everything that verifies the cluster's service-account tokens trust its
+// current signing keys: ESO's Infisical identity and both tunnel token gateway deployments.
+func cmdClusterKeys(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
@@ -349,7 +353,10 @@ func cmdInfisicalKeys(o opts) error {
 		return err
 	}
 	defer closeCluster()
-	return s.registerKeys(o)
+	if err := s.registerKeys(o); err != nil {
+		return err
+	}
+	return syncGatewayKeys(o, s.keys)
 }
 
 // keysRegistered is the drift check: Infisical must trust exactly what the cluster publishes.
@@ -359,9 +366,9 @@ func (s *infisicalSetup) keysRegistered() result {
 	case err != nil:
 		return fail(err.Error())
 	case reg == nil:
-		return fail("identity " + s.identity + " has no JWT Auth. Run: infra infisical-keys")
+		return fail("identity " + s.identity + " has no JWT Auth. Run: infra cluster-keys")
 	case !samePEMs(reg.PublicKeys, s.keys.PEMs) || reg.BoundIssuer != s.keys.Issuer:
-		return fail("Infisical's keys or issuer differ from the cluster's (OKE rotated its signing key?). Run: infra infisical-keys")
+		return fail("Infisical's keys or issuer differ from the cluster's (OKE rotated its signing key?). Run: infra cluster-keys")
 	}
 	return pass(fmt.Sprintf("Infisical trusts the cluster's %d key(s): %s", len(s.keys.Kids), strings.Join(s.keys.Kids, ", ")))
 }

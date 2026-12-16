@@ -104,6 +104,13 @@ func cmdSmoke(o opts) error {
 		}
 		return setup.keysRegistered()
 	})
+	cluster("secrets: the tunnel token gateway trusts the cluster's current signing keys", func() result {
+		keys, err := clusterSigningKeys()
+		if err != nil {
+			return errLines("could not read the cluster's keys:", err)
+		}
+		return gatewayKeysTrusted(s.o, keys)
+	})
 	cluster("private path: the laptop reaches the echo pod through the tunnel (kubectl port-forward)", s.privatePodIP)
 	cluster("private path: a pod in a namespace without an allow rule is blocked", s.privateBlocked)
 

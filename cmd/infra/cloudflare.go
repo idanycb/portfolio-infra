@@ -176,38 +176,6 @@ func cloudflareFoundation() (foundation, error) {
 	return foundation{AccountID: z.Account.ID, ZoneID: z.ID, ZoneName: z.Name, TunnelID: tunnels[0].ID}, nil
 }
 
-// cloudflareTunnelToken returns the token cloudflared runs with. It is a secret: never print it.
-func cloudflareTunnelToken() (string, error) {
-	f, err := cloudflareFoundation()
-	if err != nil {
-		return "", err
-	}
-	out, err := cfCLI{accountID: f.AccountID}.run("tunnels", "token", "get", f.TunnelID)
-	if err != nil {
-		return "", fmt.Errorf("read the tunnel token: %w", err)
-	}
-	return parseTunnelToken(out)
-}
-
-// parseTunnelToken accepts the token raw, as a JSON string, or as a result object.
-func parseTunnelToken(out string) (string, error) {
-	out = strings.TrimSpace(out)
-	var wrapped struct {
-		Result string `json:"result"`
-	}
-	var quoted string
-	switch {
-	case json.Unmarshal([]byte(out), &quoted) == nil:
-		out = quoted
-	case json.Unmarshal([]byte(out), &wrapped) == nil:
-		out = wrapped.Result
-	}
-	if out == "" {
-		return "", errors.New("cf returned an empty tunnel token")
-	}
-	return out, nil
-}
-
 // cfCLI runs the logged-in cf CLI. An empty accountID is for account-independent calls such as the zone lookup.
 type cfCLI struct{ accountID string }
 

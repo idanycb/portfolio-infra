@@ -1,6 +1,6 @@
 # Keeps a 10-minute service-account token (audience infisical) in the infisical-auth Secret, where ESO's
 # Infisical JWT Auth reads it. The kubelet mints and renews the token; this pod only copies it.
-# Infisical trusts tokens for this service account only (infra infisical-keys), so no Infisical
+# Infisical trusts tokens for this service account only (infra cluster-keys), so no Infisical
 # credential exists anywhere. The identity ID in the same Secret comes from infra cluster-bootstrap.
 # Network: only DNS and the API server (allow-https-egress in external-secrets/manifests excludes this pod).
 apiVersion: v1

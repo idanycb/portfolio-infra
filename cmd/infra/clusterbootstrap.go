@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,27 +17,16 @@ import (
 
 // cluster-bootstrap: secret zero, Argo CD, root app. Safe to run again at any point.
 
-const (
-	infisicalEnv    = "prod"
-	tunnelSecretKey = "CLOUDFLARE_TUNNEL_TOKEN"
-	storeFile       = "kubernetes/platform/external-secrets-config/clustersecretstore.yaml"
-)
+const storeFile = "kubernetes/platform/external-secrets-config/clustersecretstore.yaml"
 
 func cmdClusterBootstrap(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	if err := requireCmd("kubectl", "helm", "oci", "infisical", "cf"); err != nil {
+	if err := requireCmd("kubectl", "helm", "oci", "infisical"); err != nil {
 		return err
 	}
-	project, err := bootstrapPreflight()
-	if err != nil {
-		return err
-	}
-	// Read the tunnel token first: it needs no cluster, so a missing tunnel fails before any side effect.
-	logf("Reading the tunnel token with cf")
-	tunnelToken, err := cloudflareTunnelToken()
-	if err != nil {
+	if err := bootstrapPreflight(); err != nil {
 		return err
 	}
 	closeCluster, err := clusterAccess(o)
@@ -62,13 +50,6 @@ func cmdClusterBootstrap(o opts) error {
 	if _, err := kube("-n", esoNamespace, "get", "secret", "infisical-universal-auth"); err == nil {
 		warnf("The old secret %s/infisical-universal-auth still exists. Delete it, and remove Universal Auth from the identity in Infisical.", esoNamespace)
 	}
-	projectID, err := setup.inf.project(project)
-	if err != nil {
-		return err
-	}
-	if err := setup.inf.seedTunnelToken(project, projectID, tunnelToken); err != nil {
-		return err
-	}
 	if err := installArgoCD(); err != nil {
 		return err
 	}
@@ -77,6 +58,7 @@ func cmdClusterBootstrap(o opts) error {
 	}
 	fmt.Fprint(os.Stderr, `
 Next:
+  infra cluster-keys              set the cluster's signing keys on the tunnel token gateway too (after the tunnel-token stack is applied)
   infra smoke                     wait for the first sync and run the milestone 1 checks
   infra tunnel                    in a second terminal, for the kubectl commands below (export the KUBECONFIG it prints)
   kubectl -n argocd get applications
@@ -110,25 +92,24 @@ func infisicalProject() (project, api string, err error) {
 	return project, api, nil
 }
 
-// bootstrapPreflight returns the Infisical project slug, after checking no
-// placeholder is left and GitHub serves the same kubernetes/ tree.
-func bootstrapPreflight() (string, error) {
+// bootstrapPreflight checks no placeholder is left, the ClusterSecretStore names
+// its Infisical project, and GitHub serves the same kubernetes/ tree.
+func bootstrapPreflight() error {
 	if p := placeholders(); len(p) > 0 {
 		fmt.Fprintln(os.Stderr, strings.Join(p, "\n"))
-		return "", errors.New("fill in the placeholders above first")
+		return errors.New("fill in the placeholders above first")
 	}
-	project, _, err := infisicalProject()
-	if err != nil {
-		return "", err
+	if _, _, err := infisicalProject(); err != nil {
+		return err
 	}
 
 	// Argo CD reads GitHub, not this checkout. A tree that is not pushed yet bootstraps something else.
 	if os.Getenv("SKIP_REMOTE_CHECK") == "1" {
-		return project, nil
+		return nil
 	}
 	root, err := rootSource()
 	if err != nil {
-		return "", err
+		return err
 	}
 	logf("Checking that GitHub %s matches kubernetes/ here", root.TargetRevision)
 	raw := strings.Replace(root.RepoURL, "https://github.com/", "https://raw.githubusercontent.com/", 1)
@@ -156,16 +137,16 @@ func bootstrapPreflight() (string, error) {
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
 	if len(stale) > 0 {
 		for _, s := range stale {
 			fmt.Fprintln(os.Stderr, "    "+s)
 		}
-		return "", fmt.Errorf("these files differ from (or are missing on) %s@%s. Push kubernetes/ first, or set SKIP_REMOTE_CHECK=1", root.RepoURL, root.TargetRevision)
+		return fmt.Errorf("these files differ from (or are missing on) %s@%s. Push kubernetes/ first, or set SKIP_REMOTE_CHECK=1", root.RepoURL, root.TargetRevision)
 	}
 	okf("kubernetes/ on GitHub matches.")
-	return project, nil
+	return nil
 }
 
 // clusterAccess opens the Bastion tunnel and checks this user is cluster-admin on it. The caller defers the returned close.
@@ -282,61 +263,6 @@ func (i *infisical) do(what, method, path string, body, out any) error {
 	}
 	if out != nil {
 		return json.Unmarshal(b, out)
-	}
-	return nil
-}
-
-func (i *infisical) project(slug string) (string, error) {
-	var p struct {
-		ID           string `json:"id"`
-		Environments []struct {
-			Slug string `json:"slug"`
-		} `json:"environments"`
-	}
-	if err := i.do("looking up project '"+slug+"'", http.MethodGet, "/api/v1/projects/slug/"+url.PathEscape(slug), nil, &p); err != nil {
-		return "", err
-	}
-	for _, e := range p.Environments {
-		if e.Slug == infisicalEnv {
-			return p.ID, nil
-		}
-	}
-	return "", fmt.Errorf("project '%s' has no '%s' environment", slug, infisicalEnv)
-}
-
-func (i *infisical) seedTunnelToken(project, projectID, token string) error {
-	logf("Writing %s to Infisical (%s, %s)", tunnelSecretKey, project, infisicalEnv)
-	body := map[string]string{"projectId": projectID, "environment": infisicalEnv, "secretPath": "/", "secretValue": token}
-	path := "/api/v4/secrets/" + tunnelSecretKey
-	q := url.Values{"projectId": {projectID}, "environment": {infisicalEnv}, "secretPath": {"/"}, "viewSecretValue": {"true"}}
-
-	status, b, err := i.call(http.MethodGet, path+"?"+q.Encode(), nil)
-	if err != nil {
-		return err
-	}
-	switch {
-	case status/100 == 2:
-		var cur struct {
-			Secret struct {
-				Value string `json:"secretValue"`
-			} `json:"secret"`
-		}
-		json.Unmarshal(b, &cur)
-		if cur.Secret.Value == token {
-			okf("%s is already current.", tunnelSecretKey)
-			return nil
-		}
-		if err := i.do("updating "+tunnelSecretKey, http.MethodPatch, path, body, nil); err != nil {
-			return err
-		}
-		okf("Updated %s.", tunnelSecretKey)
-	case status == http.StatusNotFound:
-		if err := i.do("creating "+tunnelSecretKey, http.MethodPost, path, body, nil); err != nil {
-			return err
-		}
-		okf("Created %s.", tunnelSecretKey)
-	default:
-		return fmt.Errorf("infisical: reading %s failed (HTTP %d)", tunnelSecretKey, status)
 	}
 	return nil
 }
