@@ -14,7 +14,7 @@ output "vcn_cidr" {
 }
 
 output "subnet_ids" {
-  description = "Subnet OCIDs by role: control_plane, workers, pods, management and optional data."
+  description = "Subnet OCIDs by role: control_plane, workers, pods, functions, management and optional data."
   value       = { for key, subnet in module.network.provisioned_subnet_ids : key => subnet.id }
 }
 
@@ -24,7 +24,7 @@ output "subnet_cidrs" {
 }
 
 output "nsg_ids" {
-  description = "NSG OCIDs by role: control_plane, workers, pods, management and optional data."
+  description = "NSG OCIDs by role: control_plane, workers, pods, management, tunnel_gateway, tunnel_functions and optional data."
   value       = { for key, nsg in module.network.provisioned_network_security_group_ids : key => nsg.id }
 }
 

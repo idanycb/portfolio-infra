@@ -109,6 +109,26 @@ run "defaults" {
     ])
     error_message = "EXPOSURE: the data subnet's route table has routes; it must stay isolated."
   }
+
+  assert {
+    condition = contains(keys(module.network.provisioned_networking_resources.subnets), "functions") && alltrue([
+      for gw in [module.network.provisioned_network_security_group_ids["tunnel_gateway"].id] :
+      alltrue([
+        for fn in [module.network.provisioned_network_security_group_ids["tunnel_functions"].id] :
+        length([for r in values(module.network.provisioned_networking_resources.network_security_groups_ingress_rules) : r if r.network_security_group_id == gw]) == 1 &&
+        length([for r in values(module.network.provisioned_networking_resources.network_security_groups_ingress_rules) : r if r.network_security_group_id == fn]) == 1 &&
+        alltrue([
+          for r in values(module.network.provisioned_networking_resources.network_security_groups_ingress_rules) :
+          r.protocol == "6" && length(r.tcp_options) == 1 && length(r.tcp_options[0].destination_port_range) == 1 &&
+          r.tcp_options[0].destination_port_range[0].min == 443 && r.tcp_options[0].destination_port_range[0].max == 443 &&
+          r.source_type == "NETWORK_SECURITY_GROUP" &&
+          r.source == (r.network_security_group_id == gw ? module.network.provisioned_network_security_group_ids["pods"].id : gw)
+          if contains([gw, fn], r.network_security_group_id)
+        ])
+      ])
+    ])
+    error_message = "EXPOSURE: the functions subnet is missing, or a tunnel token NSG admits more than TCP 443 from pods (gateway) or from the gateway NSG (functions)."
+  }
 }
 
 run "data_subnet" {
@@ -166,4 +186,25 @@ run "data_subnet" {
     ])
     error_message = "EXPOSURE: the data subnet's route table has routes; it must stay isolated."
   }
+
+  assert {
+    condition = contains(keys(module.network.provisioned_networking_resources.subnets), "functions") && alltrue([
+      for gw in [module.network.provisioned_network_security_group_ids["tunnel_gateway"].id] :
+      alltrue([
+        for fn in [module.network.provisioned_network_security_group_ids["tunnel_functions"].id] :
+        length([for r in values(module.network.provisioned_networking_resources.network_security_groups_ingress_rules) : r if r.network_security_group_id == gw]) == 1 &&
+        length([for r in values(module.network.provisioned_networking_resources.network_security_groups_ingress_rules) : r if r.network_security_group_id == fn]) == 1 &&
+        alltrue([
+          for r in values(module.network.provisioned_networking_resources.network_security_groups_ingress_rules) :
+          r.protocol == "6" && length(r.tcp_options) == 1 && length(r.tcp_options[0].destination_port_range) == 1 &&
+          r.tcp_options[0].destination_port_range[0].min == 443 && r.tcp_options[0].destination_port_range[0].max == 443 &&
+          r.source_type == "NETWORK_SECURITY_GROUP" &&
+          r.source == (r.network_security_group_id == gw ? module.network.provisioned_network_security_group_ids["pods"].id : gw)
+          if contains([gw, fn], r.network_security_group_id)
+        ])
+      ])
+    ])
+    error_message = "EXPOSURE: the functions subnet is missing, or a tunnel token NSG admits more than TCP 443 from pods (gateway) or from the gateway NSG (functions)."
+  }
 }
+

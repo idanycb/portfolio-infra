@@ -9,6 +9,7 @@ locals {
       control_plane = "10.10.1.0/24"
       workers       = "10.10.4.0/22"
       management    = "10.10.9.0/24"
+      functions     = "10.10.12.0/24"
       pods          = "10.10.32.0/19"
     },
     var.enable_data_subnet ? { data = "10.10.8.0/24" } : {},
@@ -46,6 +47,12 @@ locals {
       pods = merge(local.private_subnet, {
         display_name       = "pods-subnet"
         dns_label          = "pods"
+        route_table_key    = "private"
+        security_list_keys = ["empty"]
+      })
+      functions = merge(local.private_subnet, {
+        display_name       = "functions-subnet"
+        dns_label          = "functions"
         route_table_key    = "private"
         security_list_keys = ["empty"]
       })
@@ -158,6 +165,29 @@ locals {
       }
 
       management = { display_name = "management-nsg", ingress_rules = {}, egress_rules = {} }
+
+      # The tunnel token's private API Gateway, which only pods may call.
+      tunnel_gateway = {
+        display_name = "tunnel-gateway"
+        ingress_rules = {
+          pods_https = merge(local.stateful_tcp, { description = "Pods to the tunnel token API Gateway.", src = "pods", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 443, dst_port_max = 443 })
+        }
+        egress_rules = {
+          functions_https = merge(local.stateful_tcp, { description = "API Gateway to the tunnel token functions.", dst = "tunnel_functions", dst_type = "NETWORK_SECURITY_GROUP", dst_port_min = 443, dst_port_max = 443 })
+        }
+      }
+
+      # The tunnel token functions. Outbound HTTPS only: Cloudflare through the NAT Gateway, OCI services through the Service Gateway.
+      tunnel_functions = {
+        display_name = "tunnel-functions"
+        ingress_rules = {
+          gateway_https = merge(local.stateful_tcp, { description = "API Gateway to the functions.", src = "tunnel_gateway", src_type = "NETWORK_SECURITY_GROUP", dst_port_min = 443, dst_port_max = 443 })
+        }
+        egress_rules = {
+          internet_https = merge(local.stateful_tcp, { description = "Functions to the Cloudflare API through the NAT Gateway.", dst = local.internet, dst_type = "CIDR_BLOCK", dst_port_min = 443, dst_port_max = 443 })
+          oci_https      = merge(local.stateful_tcp, { description = "Functions to OCI services (Vault, OCIR) through the Service Gateway.", dst = local.all_oci, dst_type = "SERVICE_CIDR_BLOCK", dst_port_min = 443, dst_port_max = 443 })
+        }
+      }
     },
     var.enable_data_subnet ? {
       data = { display_name = "data-nsg", ingress_rules = {}, egress_rules = {} }
