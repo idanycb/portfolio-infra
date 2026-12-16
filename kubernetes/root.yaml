@@ -6,7 +6,7 @@ metadata:
   name: root
   namespace: argocd
 spec:
-  project: default
+  project: root
   source:
     repoURL: https://github.com/idanycb/portfolio-infra
     targetRevision: main

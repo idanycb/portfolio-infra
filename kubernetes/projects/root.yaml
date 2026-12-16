@@ -1,0 +1,20 @@
+# The project of the root app-of-apps. It may do one thing: sync the Application objects under kubernetes/apps
+# into the argocd namespace. It can't create anything else, in any namespace, nor any cluster-scoped resource.
+# Applied by `infra cluster-bootstrap` / `infra cluster-projects`, never by Argo CD: a commit can't widen what
+# Argo CD may deploy, and the root app can't be locked out by one.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  description: Root app-of-apps. Applications only.
+  sourceRepos:
+    - https://github.com/idanycb/portfolio-infra
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: argoproj.io
+      kind: Application

@@ -8,3 +8,7 @@ resources:
   - deployment.yaml
   - pdb.yaml
   - tunnel-token-watcher.yaml
+  - admission-params.yaml
+  - admission-pod-spec.yaml
+  - admission-no-exec.yaml
+  - admission-token-request.yaml

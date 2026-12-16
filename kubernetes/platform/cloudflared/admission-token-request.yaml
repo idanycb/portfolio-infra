@@ -1,0 +1,38 @@
+# Only a kubelet may mint tokens for the two service accounts the token gateway trusts.
+# `kubectl create token cloudflared -n cloudflared --audience tunnel-token` would otherwise hand a user a valid
+# JWT for /token. Projected volumes request their tokens through the same TokenRequest API as the node's user
+# (system:node:<name>), so pods keep working. Nobody else gets one, cluster-admins included: the break-glass is
+# deleting the binding.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tunnel-token-service-account-tokens
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: cloudflared
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["serviceaccounts/token"]
+  matchConditions:
+    - name: gateway-service-account
+      expression: "request.name in ['cloudflared', 'tunnel-token-watcher']"
+  validations:
+    - expression: "request.userInfo.username.startsWith('system:node:') && has(request.userInfo.groups) && 'system:nodes' in request.userInfo.groups"
+      message: "Only a kubelet may request tokens for the cloudflared and tunnel-token-watcher service accounts."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tunnel-token-service-account-tokens
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: tunnel-token-service-account-tokens
+  validationActions: ["Deny"]

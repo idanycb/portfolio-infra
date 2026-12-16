@@ -1,0 +1,37 @@
+# Workloads: echo and the apps after it. Only this repo, only the namespaces named after an app or `dev-*`,
+# and no cluster-scoped kind except Namespace. Argo CD checks the namespace it creates for CreateNamespace
+# against this list too, so Namespace must stay; that kind is not limited to the destination namespaces, so a
+# workload commit can still create or relabel any namespace (known gap, see docs/ARCHITECTURE.md).
+# ClusterRole, ClusterRoleBinding, ValidatingAdmissionPolicy*, CRDs and webhooks stay out because nothing
+# cluster-scoped is whitelisted. Namespaced Roles and RoleBindings are blocked so an app can't grant itself
+# rights, and so are the Argo CD kinds so it can't add an app or widen a project. Add an app's namespace to
+# `destinations` when it is not `dev-*`.
+# Applied by `infra cluster-bootstrap` / `infra cluster-projects`, never by Argo CD.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: workloads
+  namespace: argocd
+spec:
+  description: Workloads, namespaced resources only.
+  sourceRepos:
+    - https://github.com/idanycb/portfolio-infra
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: echo
+    - server: https://kubernetes.default.svc
+      namespace: dev-*
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceBlacklist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: ApplicationSet
+    - group: argoproj.io
+      kind: AppProject
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding

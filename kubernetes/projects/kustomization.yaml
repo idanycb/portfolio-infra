@@ -1,0 +1,9 @@
+# Not synced by Argo CD. `infra cluster-bootstrap` and `infra cluster-projects` apply it with kubectl.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - root.yaml
+  - platform.yaml
+  - workloads.yaml
+  - default.yaml

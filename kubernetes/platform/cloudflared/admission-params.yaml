@@ -1,0 +1,44 @@
+# What the cloudflared pod must look like, for the cloudflared-pod-spec policy (admission-pod-spec.yaml).
+# Every value is copied from deployment.yaml. `infra k8s-validate` fails when one drifts, so changing an
+# image, a command or the init container's endpoint means changing both files in the same commit.
+# Wave -2: the parameters exist before the policy and the Deployment that depend on them.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloudflared-pod-spec
+  namespace: cloudflared
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+data:
+  fetchTokenImage: docker.io/curlimages/curl:8.24.0
+  fetchTokenScript: |
+    set -u
+    umask 077
+    out=/run/tunnel/token
+    start=$(date +%s)
+    while [ $(($(date +%s) - start)) -lt 120 ]; do
+      if curl -sS --fail --proto '=https' --connect-timeout 5 --max-time 10 \
+          -H "Authorization: Bearer $(cat /var/run/secrets/tunnel-jwt/token)" -o "$out" "https://$HOST/token" \
+          && [ -s "$out" ]; then
+        echo "token fetched"
+        exit 0
+      fi
+      rm -f "$out"
+      echo "no token yet; retrying in 5s" >&2
+      sleep 5
+    done
+    echo "gave up after 2 minutes" >&2
+    exit 1
+  endpointConfigMap: tunnel-token-endpoint
+  endpointKey: host
+  cloudflaredImage: docker.io/cloudflare/cloudflared:2026.12.0
+  cloudflaredCommand: cloudflared
+  # One argument per line.
+  cloudflaredArgs: |
+    --no-autoupdate
+    tunnel
+    --metrics
+    0.0.0.0:2000
+    run
+    --token-file
+    /run/tunnel/token

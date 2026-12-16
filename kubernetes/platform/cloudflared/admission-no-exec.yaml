@@ -1,0 +1,40 @@
+# Nobody gets a shell, an attach, a port-forward or an ephemeral (debug) container in the cloudflared namespace.
+# The tunnel token sits in the pod's RAM-backed volume, and the pods hold the service-account tokens the token
+# gateway trusts. Anyone who can reach into a pod can read both.
+# Break-glass is cluster-admin only: the check below passes for a principal the API server authorizes to do
+# `*` on `*` in every group (the cluster-admin ClusterRole, or system:masters). Namespaced roles such as
+# admin or edit never pass it, however many pod permissions they grant.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cloudflared-no-exec
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: cloudflared
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach", "pods/portforward"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  validations:
+    - expression: "authorizer.group('*').resource('*').check('*').allowed()"
+      message: "exec, attach, port-forward and debug containers are not allowed in the cloudflared namespace (cluster-admin only)."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cloudflared-no-exec
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: cloudflared-no-exec
+  validationActions: ["Deny"]

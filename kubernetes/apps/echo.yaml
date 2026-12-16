@@ -6,7 +6,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "5"
 spec:
-  project: default
+  project: workloads
   source:
     repoURL: https://github.com/idanycb/portfolio-infra
     targetRevision: main

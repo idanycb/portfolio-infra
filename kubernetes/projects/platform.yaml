@@ -1,0 +1,56 @@
+# Platform apps: Argo CD itself, Calico, Envoy Gateway, External Secrets, cloudflared and Alloy.
+# Sources are this repo and the exact chart repositories kubernetes/apps uses. Destinations are the namespaces
+# those apps render into. The cluster-scoped kinds are what their rendered manifests contain today (`infra
+# k8s-validate` fails when an Application needs more); Namespace is for CreateNamespace. No platform app may
+# create Applications, AppProjects or ApplicationSets, so none can widen a project or add an app.
+# Applied by `infra cluster-bootstrap` / `infra cluster-projects`, never by Argo CD.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Platform apps, cluster-scoped kinds limited to what they render.
+  sourceRepos:
+    - https://github.com/idanycb/portfolio-infra
+    - https://argoproj.github.io/argo-helm
+    - https://grafana.github.io/helm-charts
+    - https://charts.external-secrets.io
+    - docker.io/envoyproxy
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+    - server: https://kubernetes.default.svc
+      namespace: cloudflared
+    - server: https://kubernetes.default.svc
+      namespace: envoy-gateway-system
+    - server: https://kubernetes.default.svc
+      namespace: external-secrets
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+    - server: https://kubernetes.default.svc
+      namespace: monitoring
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: external-secrets.io
+      kind: ClusterSecretStore
+    - group: gateway.networking.k8s.io
+      kind: GatewayClass
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+  namespaceResourceBlacklist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: ApplicationSet
+    - group: argoproj.io
+      kind: AppProject

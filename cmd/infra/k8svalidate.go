@@ -139,6 +139,13 @@ func cmdK8sValidate(o opts) error {
 	if err := os.WriteFile(filepath.Join(out, "root.yaml"), root, 0o644); err != nil {
 		return err
 	}
+	projectsYAML, err := output(exec.Command("kustomize", "build", filepath.Join(k8sDir, "projects")))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "projects.yaml"), []byte(projectsYAML), 0o644); err != nil {
+		return err
+	}
 	var manifests []string
 	filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".yaml") {
@@ -207,6 +214,19 @@ func cmdK8sValidate(o opts) error {
 	if len(problems) > 0 {
 		return exitCode(1)
 	}
+
+	logf("Argo CD projects against every Application")
+	projectProblems, err := checkProjects(out)
+	if err != nil {
+		return err
+	}
+	for _, p := range projectProblems {
+		fmt.Println("FAIL: " + p)
+	}
+	if len(projectProblems) > 0 {
+		return exitCode(1)
+	}
+	okf("Every Application fits its project; default is empty.")
 
 	if matches := placeholders(); len(matches) > 0 {
 		warnf("Placeholders still to fill before 'infra cluster-bootstrap':")
