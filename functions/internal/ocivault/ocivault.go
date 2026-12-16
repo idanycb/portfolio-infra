@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/common/auth"
@@ -164,7 +165,30 @@ func (s *Store) AddPending(ctx context.Context, name, content string) error {
 	if err != nil {
 		return fmt.Errorf("add pending version of %s: %w", name, scrub(err))
 	}
-	return nil
+	return s.awaitPending(ctx, name)
+}
+
+// settleInterval is how often awaitPending looks again, settleTimeout how long it waits at most.
+var settleInterval, settleTimeout = 2 * time.Second, 40 * time.Second
+
+// awaitPending returns once the secret is ACTIVE again and its pending version is readable.
+// Vault adds a version asynchronously: the secret is UPDATING and the pending version is missing
+// for a few seconds, and the next rotation step runs right after this one answers.
+func (s *Store) awaitPending(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, settleTimeout)
+	defer cancel()
+	for {
+		_, idErr := s.SecretID(ctx, name)
+		_, err := s.Version(ctx, name, secret.Pending)
+		if idErr == nil && err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("pending version of %s not readable after %s: %w", name, settleTimeout, errors.Join(idErr, err))
+		case <-time.After(settleInterval):
+		}
+	}
 }
 
 // Promote makes version number the CURRENT version of the named secret.

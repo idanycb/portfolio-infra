@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/secrets"
@@ -124,7 +125,7 @@ func TestSecretID(t *testing.T) {
 func TestAddPendingAndPromote(t *testing.T) {
 	ctx := context.Background()
 	fv := &fakeVaults{items: []vault.SecretSummary{{Id: common.String("ocid1.s")}}}
-	s := New(&fakeSecrets{}, fv, "v", "c")
+	s := New(&fakeSecrets{resp: bundle(3, "TOKEN")}, fv, "v", "c")
 	if err := s.AddPending(ctx, "n", "TOKEN"); err != nil {
 		t.Fatal(err)
 	}
@@ -147,4 +148,39 @@ func TestAddPendingAndPromote(t *testing.T) {
 	if err := s.Promote(ctx, "n", 9); err == nil || !strings.Contains(err.Error(), "InvalidParameter") {
 		t.Fatalf("promote error: %v", err)
 	}
+}
+
+// settlingSecrets serves 404 for the first misses reads of a bundle, then the bundle.
+type settlingSecrets struct{ misses, reads int }
+
+func (f *settlingSecrets) GetSecretBundleByName(_ context.Context, r secrets.GetSecretBundleByNameRequest) (secrets.GetSecretBundleByNameResponse, error) {
+	f.reads++
+	if f.reads <= f.misses {
+		return secrets.GetSecretBundleByNameResponse{}, svcErr{status: 404, code: "NotAuthorizedOrNotFound"}
+	}
+	return bundle(3, "TOKEN"), nil
+}
+
+// Vault adds a version asynchronously, and the next rotation step runs right after this one answers.
+func TestAddPendingReturnsOnceThePendingVersionIsReadable(t *testing.T) {
+	setSettle(t, time.Millisecond, time.Second)
+	fs := &settlingSecrets{misses: 3}
+	if err := New(fs, &fakeVaults{items: []vault.SecretSummary{{Id: common.String("ocid1.s")}}}, "v", "c").AddPending(context.Background(), "n", "TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if fs.reads != 4 {
+		t.Fatalf("returned after %d reads of the pending version, want 4", fs.reads)
+	}
+
+	setSettle(t, time.Millisecond, 20*time.Millisecond)
+	err := New(&settlingSecrets{misses: 1 << 30}, &fakeVaults{items: []vault.SecretSummary{{Id: common.String("ocid1.s")}}}, "v", "c").AddPending(context.Background(), "n", "TOKEN")
+	if err == nil || !strings.Contains(err.Error(), "not readable") {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+}
+
+func setSettle(t *testing.T, interval, timeout time.Duration) {
+	oldI, oldT := settleInterval, settleTimeout
+	settleInterval, settleTimeout = interval, timeout
+	t.Cleanup(func() { settleInterval, settleTimeout = oldI, oldT })
 }
