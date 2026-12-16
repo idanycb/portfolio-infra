@@ -173,18 +173,18 @@ run "each_route_checks_issuer_audience_and_its_own_subject" {
   }
 }
 
-run "the_tunnel_token_rotates_through_the_rotation_function_every_30_days" {
+run "the_tunnel_token_rotates_through_the_rotation_function_every_7_days" {
   command = apply
 
   assert {
     condition = (
       oci_vault_secret.tunnel_token.secret_name == "cloudflare-tunnel-token" &&
       oci_vault_secret.tunnel_token.rotation_config[0].is_scheduled_rotation_enabled == true &&
-      oci_vault_secret.tunnel_token.rotation_config[0].rotation_interval == "P30D" &&
+      oci_vault_secret.tunnel_token.rotation_config[0].rotation_interval == "P7D" &&
       oci_vault_secret.tunnel_token.rotation_config[0].target_system_details[0].target_system_type == "FUNCTION" &&
       oci_vault_secret.tunnel_token.rotation_config[0].target_system_details[0].function_id == "ocid1.fnfunc.oc1..rotate"
     )
-    error_message = "cloudflare-tunnel-token must rotate on a schedule every P30D through the tunnel-rotate function."
+    error_message = "cloudflare-tunnel-token must rotate on a schedule every P7D through the tunnel-rotate function."
   }
 
   assert {

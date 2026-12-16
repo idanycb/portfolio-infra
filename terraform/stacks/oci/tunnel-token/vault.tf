@@ -44,7 +44,7 @@ resource "oci_vault_secret" "tunnel_token" {
   vault_id       = oci_kms_vault.this.id
   key_id         = oci_kms_key.this.id
   secret_name    = "cloudflare-tunnel-token"
-  description    = "The current tunnel token, rotated every 30 days by the tunnel-rotate function."
+  description    = "The current tunnel token, rotated every 7 days by the tunnel-rotate function."
   freeform_tags  = local.tags
 
   secret_content {
@@ -54,7 +54,7 @@ resource "oci_vault_secret" "tunnel_token" {
 
   rotation_config {
     is_scheduled_rotation_enabled = true
-    rotation_interval             = "P30D"
+    rotation_interval             = "P7D"
 
     target_system_details {
       target_system_type = "FUNCTION"
