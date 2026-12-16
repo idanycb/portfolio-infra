@@ -70,6 +70,8 @@ alloy:
     - name: GOMEMLIMIT
       value: 400MiB
   envFrom:
+    - configMapRef:
+        name: grafana-cloud
     - secretRef:
         name: grafana-cloud
   resources:

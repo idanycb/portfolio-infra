@@ -1,0 +1,12 @@
+# Grafana Cloud stack coppercarrot1262. Endpoints and user IDs are not secret: they are useless without the token.
+# Read with `gcx cloud stacks list --org coppercarrot1262` (hmInstancePromUrl/Id, hlInstanceUrl/Id).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-cloud
+  namespace: monitoring
+data:
+  GRAFANA_CLOUD_PROM_URL: https://prometheus-prod-77-prod-us-east-6.grafana.net/api/prom/push
+  GRAFANA_CLOUD_PROM_USER: "3858183"
+  GRAFANA_CLOUD_LOKI_URL: https://logs-prod-053-prod-us-east-6.grafana.net/loki/api/v1/push
+  GRAFANA_CLOUD_LOKI_USER: "1924759"
