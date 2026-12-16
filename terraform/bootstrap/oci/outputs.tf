@@ -30,3 +30,13 @@ output "github_ci" {
     region        = var.region
   }
 }
+
+output "oke_secrets_key_id" {
+  description = "OCID of the AES-256 key that encrypts the OKE cluster's Kubernetes Secrets. Deleting it bricks the cluster. The oke stack finds it by name, so this is for reference."
+  value       = oci_kms_key.oke_secrets.id
+}
+
+output "oke_vault_id" {
+  description = "OCID of the default vault holding the OKE Secrets key."
+  value       = oci_kms_vault.oke.id
+}

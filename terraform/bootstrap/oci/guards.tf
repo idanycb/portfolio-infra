@@ -38,6 +38,21 @@ resource "oci_limits_quota" "tunnel_free" {
   depends_on = [module.compartments]
 }
 
+# Keeps the OKE secrets key within free usage: one default (virtual) vault in the app compartment and no private vault.
+resource "oci_limits_quota" "oke_kms_free" {
+  compartment_id = var.tenancy_ocid
+  name           = "${local.oke_kms_vault_name}-always-free"
+  description    = "Caps the app compartment at one free default Vault, for the OKE Secrets encryption key."
+  freeform_tags  = var.freeform_tags
+
+  statements = [
+    "set kms quota virtual-vault-count to 1 in compartment ${var.parent_compartment_name}:app",
+    "zero kms quota virtual-private-vault-count in compartment ${var.parent_compartment_name}:app",
+  ]
+
+  depends_on = [module.compartments]
+}
+
 resource "oci_limits_quota" "tunnel_functions" {
   compartment_id = var.tenancy_ocid
   name           = "${local.tunnel_compartment}-functions-free"
