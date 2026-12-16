@@ -20,12 +20,13 @@ locals {
 
   availability_domains = sort(data.oci_identity_availability_domains.this.availability_domains[*].name)
 
-  # Read only when the node pool is created: image_id is ignored afterwards and `infra` rolls OS updates.
-  # Names look like Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.37.1-2322; the lexically last one wins.
+  # Read only when the node pool is created: image_id is ignored afterwards and `infra nodes update` rolls new images.
+  # Names look like Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.37.1-2322. Keys start with the build date so the
+  # newest build sorts last; only Oracle Linux 9 (aarch64, no GPU) for the cluster's Kubernetes version qualifies.
   node_images = {
-    for source in data.oci_containerengine_node_pool_option.this.sources : source.source_name => source.image_id
-    if can(regex("-aarch64-", source.source_name)) && !can(regex("(?i)gpu", source.source_name)) &&
-    can(regex("-OKE-${trimprefix(var.kubernetes_version, "v")}-", source.source_name))
+    for source in data.oci_containerengine_node_pool_option.this.sources :
+    "${regex("-(\\d{4}\\.\\d{2}\\.\\d{2})-", source.source_name)[0]} ${source.source_name}" => source.image_id
+    if can(regex("^Oracle-Linux-9\\.\\d+-aarch64-\\d{4}\\.\\d{2}\\.\\d{2}-\\d+-OKE-${replace(trimprefix(var.kubernetes_version, "v"), ".", "\\.")}-\\d+$", source.source_name))
   }
   node_image_id = length(local.node_images) == 0 ? null : local.node_images[reverse(sort(keys(local.node_images)))[0]]
 }
@@ -155,7 +156,7 @@ resource "oci_containerengine_node_pool" "this" {
 
     precondition {
       condition     = local.node_image_id != null
-      error_message = "OKE lists no aarch64 node image for Kubernetes ${var.kubernetes_version}."
+      error_message = "OKE lists no Oracle Linux 9 aarch64 node image for Kubernetes ${var.kubernetes_version}."
     }
   }
 }

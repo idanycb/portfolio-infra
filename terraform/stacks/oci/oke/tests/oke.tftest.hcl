@@ -26,11 +26,12 @@ mock_provider "oci" {
     target = data.oci_containerengine_node_pool_option.this
     values = {
       sources = [
-        { source_type = "IMAGE", source_name = "Oracle-Linux-8.10-2025.09.16-0-OKE-1.35.2-1100", image_id = "ocid1.image.oc1..x86-new" },
-        { source_type = "IMAGE", source_name = "Oracle-Linux-8.10-aarch64-2025.08.01-0-OKE-1.35.2-1000", image_id = "ocid1.image.oc1..arm-old" },
-        { source_type = "IMAGE", source_name = "Oracle-Linux-8.10-aarch64-2025.09.16-0-OKE-1.35.2-1100", image_id = "ocid1.image.oc1..arm-new" },
-        { source_type = "IMAGE", source_name = "Oracle-Linux-8.10-Gen2-GPU-aarch64-2025.09.30-0-OKE-1.35.2-1200", image_id = "ocid1.image.oc1..arm-gpu" },
-        { source_type = "IMAGE", source_name = "Oracle-Linux-8.10-aarch64-2025.09.16-0-OKE-1.36.4-1100", image_id = "ocid1.image.oc1..arm-other-version" },
+        { source_type = "IMAGE", source_name = "Oracle-Linux-9.8-2025.09.16-0-OKE-1.35.2-1100", image_id = "ocid1.image.oc1..x86-new" },
+        { source_type = "IMAGE", source_name = "Oracle-Linux-9.7-aarch64-2025.08.01-0-OKE-1.35.2-1000", image_id = "ocid1.image.oc1..arm-old" },
+        { source_type = "IMAGE", source_name = "Oracle-Linux-9.8-aarch64-2025.09.16-0-OKE-1.35.2-1100", image_id = "ocid1.image.oc1..arm-new" },
+        { source_type = "IMAGE", source_name = "Oracle-Linux-8.10-aarch64-2025.10.20-0-OKE-1.35.2-1300", image_id = "ocid1.image.oc1..ol8-newer" },
+        { source_type = "IMAGE", source_name = "Oracle-Linux-9.8-Gen2-GPU-aarch64-2025.09.30-0-OKE-1.35.2-1200", image_id = "ocid1.image.oc1..arm-gpu" },
+        { source_type = "IMAGE", source_name = "Oracle-Linux-9.8-aarch64-2025.09.30-0-OKE-1.36.4-1200", image_id = "ocid1.image.oc1..arm-other-version" },
       ]
     }
   }
@@ -182,7 +183,7 @@ run "nodes_are_private_and_spread" {
 
   assert {
     condition     = oci_containerengine_node_pool.this.node_source_details[0].image_id == "ocid1.image.oc1..arm-new"
-    error_message = "The image must be the newest non-GPU aarch64 OKE image for the cluster's Kubernetes version."
+    error_message = "The image must be the newest Oracle Linux 9 aarch64 OKE image (by build date) for the cluster's Kubernetes version."
   }
 }
 
