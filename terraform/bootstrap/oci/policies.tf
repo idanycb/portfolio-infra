@@ -48,6 +48,8 @@ locals {
     # The secret read alert: a service connector from the tunnel compartment's audit log to a Notifications topic
     # and its email subscription, all in tunnel. Creating a subscription needs `use` on the topic, which manage includes.
     [for p in ["serviceconnectors", "ons-topics"] : { permission = "manage ${p}", scope = "compartment ${local.tunnel_compartment}" }],
+    # Creating a connector with an _Audit source needs read access to the audit events it reads (404 otherwise).
+    [{ permission = "read audit-events", scope = "compartment ${local.tunnel_compartment}" }],
     # Functions and API Gateway attach their VNICs to the functions subnet and its NSGs in network.
     [for p in ["subnets", "vnics", "network-security-groups"] : { permission = "use ${p}", scope = "compartment network" }],
   )
