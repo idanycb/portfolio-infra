@@ -27,12 +27,24 @@ locals {
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.state_bucket] },
   ]
 
-  group_only_grants = [
+  # The local-only tunnel-token stack. CI gets none of these.
+  tunnel_group_grants = concat(
+    [for p in ["vaults", "keys", "secret-family"] : { permission = "manage ${p}", scope = "compartment ${local.tunnel_compartment}" }],
+    [
+      for pair in setproduct(["functions-family", "repos"], [local.tunnel_compartment, local.tunnel_delivery_compartment]) :
+      { permission = "manage ${pair[0]}", scope = "compartment ${pair[1]}" }
+    ],
+    [{ permission = "manage api-gateway-family", scope = "compartment ${local.tunnel_delivery_compartment}" }],
+    # Functions and API Gateway attach their VNICs to the functions subnet and its NSGs in network.
+    [for p in ["subnets", "vnics", "network-security-groups"] : { permission = "use ${p}", scope = "compartment network" }],
+  )
+
+  group_only_grants = concat([
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.local_bucket] },
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.local_bucket] },
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.ci_runs_bucket] },
     { permission = "read objects", scope = "compartment terraform", conditions = [local.ci_runs_bucket] },
-  ]
+  ], local.tunnel_group_grants)
   ci_only_grants = [
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.ci_runs_bucket, "request.permission = 'OBJECT_CREATE'"] },
   ]
@@ -59,6 +71,17 @@ locals {
     "Allow any-user to manage instances in compartment app where all { request.principal.type = 'cluster' }",
     "Allow any-user to use private-ips in compartment network where all { request.principal.type = 'cluster' }",
     "Allow any-user to use network-security-groups in compartment network where all { request.principal.type = 'cluster' }",
+  ]
+
+  tunnel_secret_api    = "target.secret.name = 'cloudflare-api-token'"
+  tunnel_secret_tunnel = "target.secret.name = 'cloudflare-tunnel-token'"
+
+  tunnel_statements = [
+    "Allow dynamic-group ${local.tunnel_dynamic_groups.rotate_fn} to read secret-bundles in compartment ${local.tunnel_compartment} where any { ${local.tunnel_secret_api}, ${local.tunnel_secret_tunnel} }",
+    "Allow dynamic-group ${local.tunnel_dynamic_groups.rotate_fn} to use secrets in compartment ${local.tunnel_compartment} where ${local.tunnel_secret_tunnel}",
+    "Allow dynamic-group ${local.tunnel_dynamic_groups.delivery_fn} to read secret-bundles in compartment ${local.tunnel_compartment} where ${local.tunnel_secret_tunnel}",
+    "Allow dynamic-group ${local.tunnel_dynamic_groups.secret} to use functions-family in compartment ${local.tunnel_compartment}",
+    "Allow dynamic-group ${local.tunnel_dynamic_groups.gateway} to use functions-family in compartment ${local.tunnel_delivery_compartment}",
   ]
 
   objectstorage_statements = [
@@ -97,6 +120,13 @@ module "policies" {
         statements     = local.oke_cluster_statements
         freeform_tags  = var.freeform_tags
       }
+      "TUNNEL-TOKEN-POLICY" = {
+        name           = "tunnel-token-policy"
+        description    = "Least privilege for the tunnel token functions, the vault secrets that call them and the API gateway."
+        compartment_id = local.compartment_keys.parent
+        statements     = local.tunnel_statements
+        freeform_tags  = var.freeform_tags
+      }
       "OBJECTSTORAGE-LIFECYCLE-POLICY" = {
         name           = "objectstorage-lifecycle-policy"
         description    = "Lets Object Storage delete expired CI run logs in ${var.ci_runs_bucket_name}."
@@ -107,5 +137,5 @@ module "policies" {
     }
   }
 
-  depends_on = [module.groups]
+  depends_on = [module.groups, module.dynamic_groups]
 }

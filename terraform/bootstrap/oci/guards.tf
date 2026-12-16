@@ -17,6 +17,45 @@ resource "oci_limits_quota" "always_free" {
   depends_on = [module.compartments]
 }
 
+# Keeps the tunnel token compartments within free usage: one default (virtual) vault, no virtual private vault,
+# one API gateway, and one function app with one function and no provisioned concurrency.
+# Kept apart from the quota above so a family name Oracle rejects cannot block the compute and load balancer caps.
+resource "oci_limits_quota" "tunnel_free" {
+  compartment_id = var.tenancy_ocid
+  name           = "${local.tunnel_compartment}-always-free"
+  description    = "Caps the ${local.tunnel_compartment} and ${local.tunnel_delivery_compartment} compartments at free Vault and API Gateway usage."
+  freeform_tags  = var.freeform_tags
+
+  statements = [
+    "set kms quota virtual-vault-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "zero kms quota virtual-vault-count in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+    "zero kms quota virtual-private-vault-count in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "zero kms quota virtual-private-vault-count in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+    "zero api-gateway quota gateway-count in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "set api-gateway quota gateway-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+  ]
+
+  depends_on = [module.compartments]
+}
+
+resource "oci_limits_quota" "tunnel_functions" {
+  compartment_id = var.tenancy_ocid
+  name           = "${local.tunnel_compartment}-functions-free"
+  description    = "Caps the ${local.tunnel_compartment} and ${local.tunnel_delivery_compartment} compartments at one function each, with no provisioned concurrency."
+  freeform_tags  = var.freeform_tags
+
+  statements = [
+    "set functions quota application-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "set functions quota application-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+    "set functions quota function-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "set functions quota function-count to 1 in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+    "zero functions quota provisioned-concurrency-mb in compartment ${var.parent_compartment_name}:${local.tunnel_compartment}",
+    "zero functions quota provisioned-concurrency-mb in compartment ${var.parent_compartment_name}:${local.tunnel_delivery_compartment}",
+  ]
+
+  depends_on = [module.compartments]
+}
+
 # Targets the whole tenancy, so spend outside the portfolio compartments (where quotas don't reach) also alerts.
 resource "oci_budget_budget" "tenancy" {
   compartment_id = var.tenancy_ocid

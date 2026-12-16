@@ -1,9 +1,15 @@
 locals {
+  tunnel_compartment          = "tunnel"
+  tunnel_delivery_compartment = "tunnel-delivery"
+
   compartment_keys = {
     parent    = "PORTFOLIO-CMP"
     network   = "NETWORK-CMP"
     app       = "APP-CMP"
     terraform = "TERRAFORM-CMP"
+
+    tunnel          = "TUNNEL-CMP"
+    tunnel_delivery = "TUNNEL-DELIVERY-CMP"
   }
 }
 
@@ -34,6 +40,14 @@ module "compartments" {
           (local.compartment_keys.terraform) = {
             name        = "terraform"
             description = "Terraform state bucket. Kept apart from workloads."
+          }
+          (local.compartment_keys.tunnel) = {
+            name        = local.tunnel_compartment
+            description = "Tunnel token Vault, its secrets and the rotation function."
+          }
+          (local.compartment_keys.tunnel_delivery) = {
+            name        = local.tunnel_delivery_compartment
+            description = "Tunnel token delivery function and its private API Gateway."
           }
         }
       }
