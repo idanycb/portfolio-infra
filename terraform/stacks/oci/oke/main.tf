@@ -133,6 +133,13 @@ resource "oci_containerengine_node_pool" "this" {
     }
   }
 
+  # A drain blocked by a PodDisruptionBudget stalls the cycle instead of forcing the node down.
+  node_eviction_node_pool_settings {
+    eviction_grace_duration              = "PT60M"
+    is_force_action_after_grace_duration = false
+    is_force_delete_after_grace_duration = false
+  }
+
   # Swap boot volumes in place: the A1 instance is kept, so an update never has to win back free capacity.
   node_pool_cycling_details {
     is_node_cycling_enabled = true

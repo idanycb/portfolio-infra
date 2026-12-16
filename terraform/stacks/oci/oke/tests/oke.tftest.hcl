@@ -198,6 +198,14 @@ run "upgrades_keep_instances_one_node_at_a_time" {
     )
     error_message = "Node cycling must replace boot volumes in place, one node at a time, with no surge (no new A1 instance)."
   }
+
+  assert {
+    condition = (
+      !oci_containerengine_node_pool.this.node_eviction_node_pool_settings[0].is_force_action_after_grace_duration &&
+      !oci_containerengine_node_pool.this.node_eviction_node_pool_settings[0].is_force_delete_after_grace_duration
+    )
+    error_message = "A drain blocked by a PodDisruptionBudget must stall the cycle, never force the node down."
+  }
 }
 
 run "rejects_version_oke_does_not_offer" {
