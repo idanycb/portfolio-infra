@@ -78,6 +78,7 @@ locals {
 
   tunnel_statements = [
     "Allow dynamic-group ${local.tunnel_dynamic_groups.rotate_fn} to read secret-bundles in compartment ${local.tunnel_compartment} where any { ${local.tunnel_secret_api}, ${local.tunnel_secret_tunnel} }",
+    "Allow dynamic-group ${local.tunnel_dynamic_groups.rotate_fn} to inspect secrets in compartment ${local.tunnel_compartment}",
     "Allow dynamic-group ${local.tunnel_dynamic_groups.rotate_fn} to use secrets in compartment ${local.tunnel_compartment} where ${local.tunnel_secret_tunnel}",
     "Allow dynamic-group ${local.tunnel_dynamic_groups.delivery_fn} to read secret-bundles in compartment ${local.tunnel_compartment} where ${local.tunnel_secret_tunnel}",
     "Allow dynamic-group ${local.tunnel_dynamic_groups.secret} to use functions-family in compartment ${local.tunnel_compartment}",
