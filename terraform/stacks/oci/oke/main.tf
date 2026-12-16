@@ -20,7 +20,8 @@ locals {
 
   availability_domains = sort(data.oci_identity_availability_domains.this.availability_domains[*].name)
 
-  # Source names look like Oracle-Linux-8.10-aarch64-2025.09.16-0-OKE-1.35.2-1234 and sort by build date.
+  # Read only when the node pool is created: image_id is ignored afterwards and `infra` rolls OS updates.
+  # Names look like Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.37.1-2322; the lexically last one wins.
   node_images = {
     for source in data.oci_containerengine_node_pool_option.this.sources : source.source_name => source.image_id
     if can(regex("-aarch64-", source.source_name)) && !can(regex("(?i)gpu", source.source_name)) &&
@@ -141,6 +142,8 @@ resource "oci_containerengine_node_pool" "this" {
   freeform_tags = local.tags
 
   lifecycle {
+    ignore_changes = [node_source_details[0].image_id]
+
     precondition {
       condition     = local.node_image_id != null
       error_message = "OKE lists no aarch64 node image for Kubernetes ${var.kubernetes_version}."
