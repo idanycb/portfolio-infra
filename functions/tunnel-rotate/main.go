@@ -22,7 +22,8 @@ func main() {
 	svc := rotation.New(store,
 		func(c cloudflare.Credentials) rotation.Cloudflare { return cloudflare.New(c) },
 		rand.Reader,
-		slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+		os.Getenv("CLUSTER_EGRESS_IP"))
 
 	fdk.Handle(fdk.HandlerFunc(func(ctx context.Context, in io.Reader, out io.Writer) {
 		body, err := io.ReadAll(io.LimitReader(in, 64<<10))

@@ -125,3 +125,70 @@ func TestParseCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionsFlattensConnectors(t *testing.T) {
+	var seen string
+	c := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Method + " " + r.URL.RequestURI()
+		reply(w, 200, `{"success":true,"errors":[],"result":[
+			{"id":"c1","conns":[{"client_id":"c1","origin_ip":"1.2.3.4","colo_name":"DFW"},{"client_id":"c1","origin_ip":"1.2.3.4"}]},
+			{"id":"c2","conns":[{"client_id":"c2","origin_ip":"5.6.7.8"}]},
+			{"id":"c3","conns":[]}]}`)
+	})
+	got, err := c.Connections(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Connection{{"c1", "1.2.3.4"}, {"c1", "1.2.3.4"}, {"c2", "5.6.7.8"}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("connection %d: got %+v want %+v", i, got[i], want[i])
+		}
+	}
+	if seen != "GET /accounts/acct/cfd_tunnel/tun/connections" {
+		t.Errorf("request %q", seen)
+	}
+}
+
+func TestConnectionsErrors(t *testing.T) {
+	c := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, `{"success":true,"result":{"not":"a list"}}`)
+	})
+	if _, err := c.Connections(context.Background()); err == nil {
+		t.Fatal("want an error for an unexpected result shape")
+	}
+	c = newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 403, `{"success":false,"errors":[{"code":10000}]}`)
+	})
+	if _, err := c.Connections(context.Background()); !IsClientError(err) {
+		t.Fatalf("want a client error, got %v", err)
+	}
+}
+
+func TestDeleteConnectorSendsClientID(t *testing.T) {
+	var seen string
+	c := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Method + " " + r.URL.RequestURI()
+		reply(w, 200, `{"success":true,"errors":[],"result":null}`)
+	})
+	if err := c.DeleteConnector(context.Background(), "a b&c"); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "DELETE /accounts/acct/cfd_tunnel/tun/connections?client_id=a+b%26c" {
+		t.Errorf("request %q", seen)
+	}
+}
+
+func TestDeleteConnectorRefusesEmptyClientID(t *testing.T) {
+	called := false
+	c := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		reply(w, 200, `{"success":true,"result":null}`)
+	})
+	if err := c.DeleteConnector(context.Background(), ""); err == nil || called {
+		t.Fatalf("an empty client id would remove every connector: err=%v called=%v", err, called)
+	}
+}

@@ -36,10 +36,12 @@ resource "oci_functions_function" "rotate" {
   timeout_in_seconds = 60
   freeform_tags      = local.tags
 
-  # The function finds its secrets by name inside this vault and compartment.
+  # The function finds its secrets by name inside this vault and compartment. CLUSTER_EGRESS_IP is the one
+  # public IP legitimate connectors connect from; the function evicts any connector that doesn't.
   config = {
     VAULT_ID              = oci_kms_vault.this.id
     SECRET_COMPARTMENT_ID = local.tunnel_compartment_id
+    CLUSTER_EGRESS_IP     = local.network.nat_gateway_public_ip
   }
 }
 

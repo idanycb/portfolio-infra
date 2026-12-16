@@ -23,6 +23,7 @@ const (
 	apiTokenValue  = "cf-api-token-DO-NOT-LOG"
 	accountID      = "acct123"
 	tunnelID       = "6ff42ae2-765d-4adf-8112-31c55c1551ef"
+	egressIP       = "203.0.113.10"
 )
 
 // fakeVault keeps versions of the two secrets with Vault's CURRENT/PENDING stages.
@@ -107,6 +108,8 @@ type fakeCF struct {
 	patches     int
 	ignorePatch bool // PATCH succeeds but changes nothing
 	failOn      map[string]error
+	conns       []cloudflare.Connection
+	deleted     []string // client ids passed to DeleteConnector
 }
 
 func newFakeCF() *fakeCF {
@@ -132,6 +135,21 @@ func (c *fakeCF) SetTunnelSecret(_ context.Context, s []byte) error {
 	return nil
 }
 
+func (c *fakeCF) Connections(context.Context) ([]cloudflare.Connection, error) {
+	if err := c.once("Connections"); err != nil {
+		return nil, err
+	}
+	return c.conns, nil
+}
+
+func (c *fakeCF) DeleteConnector(_ context.Context, id string) error {
+	if err := c.once("DeleteConnector"); err != nil {
+		return err
+	}
+	c.deleted = append(c.deleted, id)
+	return nil
+}
+
 func (c *fakeCF) Token(context.Context) (string, error) {
 	if err := c.once("Token"); err != nil {
 		return "", err
@@ -152,7 +170,7 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	r := &rig{v: newFakeVault(t), cf: newFakeCF(), logs: &bytes.Buffer{}}
 	r.svc = New(r.v, func(cloudflare.Credentials) Cloudflare { return r.cf }, rand.Reader,
-		slog.New(slog.NewJSONHandler(r.logs, nil)))
+		slog.New(slog.NewJSONHandler(r.logs, nil)), egressIP)
 	return r
 }
 
@@ -453,5 +471,96 @@ func TestRandFailureIsReported(t *testing.T) {
 	wantCode(t, r.call(t, StepCreatePendingVersion, nil), 500)
 	if r.v.adds != 0 {
 		t.Fatal("stored a pending version without a full secret")
+	}
+}
+
+// rotateThrough runs the whole rotation, returning the response of the PROMOTE step.
+func (r *rig) rotateThrough(t *testing.T) Response {
+	t.Helper()
+	for _, s := range []Step{StepVerifyConnection, StepCreatePendingVersion, StepUpdateTargetSystem} {
+		wantCode(t, r.call(t, s, nil), 200)
+	}
+	return r.call(t, StepPromotePendingVersion, nil)
+}
+
+func TestPromoteWithOnlyClusterConnectorsEvictsNothing(t *testing.T) {
+	r := newRig(t)
+	r.cf.conns = []cloudflare.Connection{{ClientID: "a", OriginIP: egressIP}, {ClientID: "a", OriginIP: egressIP}}
+	wantOK(t, r.rotateThrough(t), 2)
+	if len(r.cf.deleted) != 0 || strings.Contains(r.logs.String(), "foreign tunnel connector") {
+		t.Fatalf("evicted or reported a cluster connector: deleted=%v logs=%s", r.cf.deleted, r.logs)
+	}
+}
+
+func TestPromoteEvictsAForeignConnectorOnce(t *testing.T) {
+	r := newRig(t)
+	r.cf.conns = []cloudflare.Connection{
+		{ClientID: "cluster", OriginIP: egressIP},
+		{ClientID: "thief", OriginIP: "203.0.113.9"},
+		{ClientID: "thief", OriginIP: "203.0.113.9"}, // a connector holds several connections
+	}
+	wantOK(t, r.rotateThrough(t), 2)
+	if len(r.cf.deleted) != 1 || r.cf.deleted[0] != "thief" {
+		t.Fatalf("want only the foreign connector deleted, once; got %v", r.cf.deleted)
+	}
+	logs := r.logs.String()
+	if !strings.Contains(logs, `"level":"WARN"`) || !strings.Contains(logs, `"clientId":"thief"`) || !strings.Contains(logs, "203.0.113.9") {
+		t.Fatalf("want a WARN with the client id and IP, got %s", logs)
+	}
+}
+
+func TestConnectorAPIErrorsDoNotFailThePromote(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		setup func(*fakeCF)
+	}{
+		{"list fails", func(c *fakeCF) {
+			c.failOn["Connections"] = &cloudflare.Error{Op: "list tunnel connections", Status: 500}
+		}},
+		{"delete fails", func(c *fakeCF) {
+			c.conns = []cloudflare.Connection{{ClientID: "thief", OriginIP: "203.0.113.9"}}
+			c.failOn["DeleteConnector"] = &cloudflare.Error{Op: "delete connector", Status: 500}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			for _, s := range []Step{StepVerifyConnection, StepCreatePendingVersion, StepUpdateTargetSystem} {
+				wantCode(t, r.call(t, s, nil), 200)
+			}
+			tt.setup(r.cf) // after VERIFY_CONNECTION, so the one-shot error lands in PROMOTE
+			wantOK(t, r.call(t, StepPromotePendingVersion, nil), 2)
+			if r.v.current[secret.TunnelTokenName] != 2 {
+				t.Fatal("the promote did not happen")
+			}
+			if !strings.Contains(r.logs.String(), `"level":"ERROR"`) {
+				t.Fatalf("the failure was not logged: %s", r.logs)
+			}
+		})
+	}
+}
+
+func TestVerifyConnectionReportsForeignConnectorsWithoutEvicting(t *testing.T) {
+	r := newRig(t)
+	r.cf.conns = []cloudflare.Connection{{ClientID: "thief", OriginIP: "203.0.113.9"}}
+	wantOK(t, r.call(t, StepVerifyConnection, nil), 1)
+	if len(r.cf.deleted) != 0 {
+		t.Fatalf("VERIFY_CONNECTION evicted %v", r.cf.deleted)
+	}
+	if !strings.Contains(r.logs.String(), `"clientId":"thief"`) {
+		t.Fatalf("foreign connector not logged: %s", r.logs)
+	}
+	r.cf.failOn["Connections"] = &cloudflare.Error{Op: "list tunnel connections", Status: 500}
+	wantOK(t, r.call(t, StepVerifyConnection, nil), 1) // a failed listing does not fail the step
+}
+
+func TestNoValidEgressIPMeansNoEviction(t *testing.T) {
+	for _, ip := range []string{"", "not-an-ip"} {
+		r := newRig(t)
+		r.svc.ClusterEgressIP = ip
+		r.cf.conns = []cloudflare.Connection{{ClientID: "cluster", OriginIP: egressIP}}
+		wantOK(t, r.rotateThrough(t), 2)
+		if len(r.cf.deleted) != 0 {
+			t.Fatalf("egress %q: evicted %v with nothing to compare against", ip, r.cf.deleted)
+		}
 	}
 }

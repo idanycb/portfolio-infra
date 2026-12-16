@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 
 	"github.com/idanycb/portfolio-infra/functions/internal/cloudflare"
 	"github.com/idanycb/portfolio-infra/functions/internal/secret"
@@ -71,6 +72,10 @@ type Cloudflare interface {
 	GetTunnel(ctx context.Context) error
 	SetTunnelSecret(ctx context.Context, secret []byte) error
 	Token(ctx context.Context) (string, error)
+	// Connections lists the tunnel's live connections.
+	Connections(ctx context.Context) ([]cloudflare.Connection, error)
+	// DeleteConnector removes one connector, by client id, from the tunnel.
+	DeleteConnector(ctx context.Context, clientID string) error
 }
 
 // Service runs rotation steps.
@@ -81,6 +86,9 @@ type Service struct {
 	// Rand is the source of tunnel secrets. Use crypto/rand.Reader.
 	Rand io.Reader
 	Log  *slog.Logger
+	// ClusterEgressIP is the one public IP every legitimate connector connects from (the cluster's
+	// NAT gateway). A connector from anywhere else is foreign. Empty or invalid turns the check off.
+	ClusterEgressIP string
 
 	steps map[Step]stepFunc
 }
@@ -88,8 +96,8 @@ type Service struct {
 type stepFunc func(ctx context.Context, req Request) Response
 
 // New returns a Service with the step table filled in.
-func New(v Vault, newCF func(cloudflare.Credentials) Cloudflare, rnd io.Reader, log *slog.Logger) *Service {
-	s := &Service{Vault: v, NewCloudflare: newCF, Rand: rnd, Log: log}
+func New(v Vault, newCF func(cloudflare.Credentials) Cloudflare, rnd io.Reader, log *slog.Logger, clusterEgressIP string) *Service {
+	s := &Service{Vault: v, NewCloudflare: newCF, Rand: rnd, Log: log, ClusterEgressIP: clusterEgressIP}
 	s.steps = map[Step]stepFunc{
 		StepVerifyConnection:      s.verifyConnection,
 		StepCreatePendingVersion:  s.createPendingVersion,
@@ -172,6 +180,7 @@ func (s *Service) verifyConnection(ctx context.Context, _ Request) Response {
 		}
 		return fail(500, "verify connection failed")
 	}
+	s.checkConnectors(ctx, t, false)
 	cur, err := s.Vault.Version(ctx, secret.TunnelTokenName, secret.Current)
 	if err != nil {
 		return s.internal("read the current tunnel token version", err)
@@ -308,6 +317,8 @@ func (s *Service) promotePendingVersion(ctx context.Context, _ Request) Response
 		if err != nil {
 			return s.internal("read the current tunnel token version", err)
 		}
+		// A retry after a lost response: the eviction may not have run the first time, and it is idempotent.
+		s.checkConnectors(ctx, t, true)
 		return ok(cur.Number, "Nothing pending; the current version is already in place")
 	}
 	same, err := s.cloudflareHas(ctx, t, tok)
@@ -320,5 +331,41 @@ func (s *Service) promotePendingVersion(ctx context.Context, _ Request) Response
 	if err := s.Vault.Promote(ctx, secret.TunnelTokenName, v.Number); err != nil {
 		return s.internal("promote the pending version", err)
 	}
+	s.checkConnectors(ctx, t, true)
 	return ok(v.Number, "Successfully promoted the pending version")
+}
+
+// checkConnectors logs every connector that connects from outside the cluster's egress IP, and
+// with evict removes it from the tunnel. A stolen tunnel token lets anyone run a connector and
+// receive traffic; this is how that shows up. It never fails the step: every problem is logged.
+// Logs hold the connector's client id and IP, never a token.
+func (s *Service) checkConnectors(ctx context.Context, t target, evict bool) {
+	egress, err := netip.ParseAddr(s.ClusterEgressIP)
+	if err != nil {
+		// Without a valid IP every connector would look foreign, so do nothing rather than evict them all.
+		s.Log.Warn("foreign connector check skipped: CLUSTER_EGRESS_IP is not set to an IP address")
+		return
+	}
+	conns, err := t.cf.Connections(ctx)
+	if err != nil {
+		s.Log.Error("list tunnel connections failed", "error", err.Error())
+		return
+	}
+	seen := map[string]bool{}
+	for _, c := range conns {
+		if from, err := netip.ParseAddr(c.OriginIP); err == nil && from.Unmap() == egress.Unmap() {
+			continue
+		}
+		if seen[c.ClientID] {
+			continue
+		}
+		seen[c.ClientID] = true
+		s.Log.Warn("foreign tunnel connector", "clientId", c.ClientID, "originIp", c.OriginIP, "evicting", evict)
+		if !evict {
+			continue
+		}
+		if err := t.cf.DeleteConnector(ctx, c.ClientID); err != nil {
+			s.Log.Error("evict foreign connector failed", "clientId", c.ClientID, "error", err.Error())
+		}
+	}
 }

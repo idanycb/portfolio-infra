@@ -160,6 +160,51 @@ func (c *Client) Token(ctx context.Context) (string, error) {
 	return tok, nil
 }
 
+// Connection is one live connection from a cloudflared connector to the tunnel.
+// ClientID names the connector (a connector holds several connections); OriginIP is the public
+// IP of the host running it.
+type Connection struct {
+	ClientID string
+	OriginIP string
+}
+
+// Connections lists the tunnel's connections, one entry per connection, flattened from the
+// connectors the API returns (GET .../connections: result[].conns[].client_id and .origin_ip).
+// Only the first page is read, which is far more connectors than this tunnel has.
+func (c *Client) Connections(ctx context.Context) ([]Connection, error) {
+	res, err := c.do(ctx, "list tunnel connections", http.MethodGet, c.tunnelURL("/connections"), nil)
+	if err != nil {
+		return nil, err
+	}
+	var connectors []struct {
+		Conns []struct {
+			ClientID string `json:"client_id"`
+			OriginIP string `json:"origin_ip"`
+		} `json:"conns"`
+	}
+	if err := json.Unmarshal(res, &connectors); err != nil {
+		return nil, &Error{Op: "list tunnel connections", Status: http.StatusOK}
+	}
+	var out []Connection
+	for _, cn := range connectors {
+		for _, x := range cn.Conns {
+			out = append(out, Connection{ClientID: x.ClientID, OriginIP: x.OriginIP})
+		}
+	}
+	return out, nil
+}
+
+// DeleteConnector removes one connector and its connections from the tunnel. An empty clientID is
+// refused, because the API would then remove every connector on the tunnel.
+func (c *Client) DeleteConnector(ctx context.Context, clientID string) error {
+	if clientID == "" {
+		return fmt.Errorf("cloudflare delete connector: client id is empty")
+	}
+	u := c.tunnelURL("/connections") + "?client_id=" + url.QueryEscape(clientID)
+	_, err := c.do(ctx, "delete connector", http.MethodDelete, u, nil)
+	return err
+}
+
 // IsClientError reports whether err is a Cloudflare 4xx, meaning the credentials or tunnel are wrong.
 func IsClientError(err error) bool {
 	var e *Error

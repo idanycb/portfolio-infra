@@ -48,7 +48,7 @@ func TestConnectErrorIsTheRequestsErrorAndIsRetried(t *testing.T) {
 	var logs strings.Builder
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
 
-	svc := rotation.New(store, func(cloudflare.Credentials) rotation.Cloudflare { return nil }, strings.NewReader(""), log)
+	svc := rotation.New(store, func(cloudflare.Credentials) rotation.Cloudflare { return nil }, strings.NewReader(""), log, "")
 	resp := svc.Invoke(context.Background(), []byte(`{"step":"VERIFY_CONNECTION","secretId":"s","versionNo":1}`))
 	if resp.ResponseCode != 500 || strings.Contains(resp.ReturnMessage, "pem") {
 		t.Fatalf("rotation response = %+v, want 500 with a short message", resp)

@@ -56,6 +56,7 @@ override_data {
   target = data.terraform_remote_state.network
   values = {
     outputs = {
+      nat_gateway_public_ip = "203.0.113.10"
       subnet_ids = {
         functions = "ocid1.subnet.oc1..functions"
         pods      = "ocid1.subnet.oc1..pods"
@@ -256,9 +257,9 @@ run "functions_are_small_arm_functions_in_the_functions_subnet" {
       oci_functions_function.rotate.image == "us-chicago-1.ocir.io/ns/tunnel-rotate:20260101-000000" &&
       oci_functions_function.rotate.image_digest == "sha256:1111111111111111111111111111111111111111111111111111111111111111" &&
       oci_functions_function.rotate.memory_in_mbs == "256" &&
-      oci_functions_function.rotate.config == tomap({ VAULT_ID = "ocid1.vault.oc1..mock", SECRET_COMPARTMENT_ID = "ocid1.compartment.oc1..tunnel" })
+      oci_functions_function.rotate.config == tomap({ VAULT_ID = "ocid1.vault.oc1..mock", SECRET_COMPARTMENT_ID = "ocid1.compartment.oc1..tunnel", CLUSTER_EGRESS_IP = "203.0.113.10" })
     )
-    error_message = "tunnel-rotate needs its image, a small memory size, VAULT_ID and SECRET_COMPARTMENT_ID."
+    error_message = "tunnel-rotate needs its image, a small memory size, VAULT_ID, SECRET_COMPARTMENT_ID and the NAT gateway's IP as CLUSTER_EGRESS_IP."
   }
 
   assert {

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -126,6 +127,7 @@ func cmdSmoke(o opts) error {
 		s.report("public path: the echo app answers through the tunnel with the service token", fail("needs the admin path"))
 	}
 
+	s.check("tunnel: every connector connects from the cluster's NAT gateway IP", s.tunnelConnectors)
 	s.check("exposure: verify-network-exposure passes", exposure)
 
 	fmt.Printf("\n%d passed, %d failed\n", s.passed, s.failed)
@@ -653,7 +655,61 @@ func (s *smoke) publicWithoutToken() result {
 	return pass(fmt.Sprintf("without the token Cloudflare Access answered HTTP %d and no echo content", status))
 }
 
-// 5. exposure
+// 5. tunnel connectors
+
+// tunnelConnectors fails when a connector connects from anywhere but the NAT gateway. A stolen
+// tunnel token lets its holder run a connector and receive traffic, and this is where it shows.
+func (s *smoke) tunnelConnectors() result {
+	outs, err := stackOutputs(s.o, "network")
+	if err != nil {
+		return errLines("could not read the network stack outputs:", err)
+	}
+	natIP, err := outputString(outs, "nat_gateway_public_ip")
+	if err != nil {
+		return errLines("the network stack has no NAT gateway IP to compare with:", err)
+	}
+	f, err := cloudflareFoundation()
+	if err != nil {
+		return errLines("could not look up the tunnel from cloudflare.yaml (cf auth login?):", err)
+	}
+	return connectorsFromNAT(cfCLI{accountID: f.AccountID}, f.TunnelID, natIP)
+}
+
+// cfConnector is the part of an entry of `cf tunnels connections list` this check reads: the
+// API's connector with its connections, each carrying the connector's client id and public IP.
+type cfConnector struct {
+	Conns []struct {
+		ClientID string `json:"client_id"`
+		OriginIP string `json:"origin_ip"`
+	} `json:"conns"`
+}
+
+func connectorsFromNAT(cf cfCLI, tunnelID, natIP string) result {
+	var connectors []cfConnector
+	if err := cf.decode(&connectors, "tunnels", "connections", "list", "--tunnel-id", tunnelID); err != nil {
+		return errLines("could not list the tunnel's connections:", err)
+	}
+	want, err := netip.ParseAddr(natIP)
+	if err != nil {
+		return fail("the network stack's NAT gateway IP is not an IP address: " + natIP)
+	}
+	var foreign []string
+	clients := map[string]bool{}
+	for _, c := range connectors {
+		for _, x := range c.Conns {
+			clients[x.ClientID] = true
+			if got, err := netip.ParseAddr(x.OriginIP); err != nil || got.Unmap() != want.Unmap() {
+				foreign = append(foreign, fmt.Sprintf("connector %s connects from %s", x.ClientID, or(x.OriginIP, "an unknown IP")))
+			}
+		}
+	}
+	if len(foreign) > 0 {
+		return fail(append(foreign, "Only "+natIP+" should connect. A foreign connector means the tunnel token leaked: run infra tunnel-rotate, which also evicts it.")...)
+	}
+	return pass(fmt.Sprintf("%d connector(s), all from %s", len(clients), natIP))
+}
+
+// 6. exposure
 
 func exposure() result {
 	out, err := exec.Command("bash", ".claude/skills/verify-network-exposure/run.sh").CombinedOutput()
