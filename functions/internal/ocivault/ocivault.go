@@ -121,9 +121,7 @@ func (s *Store) Version(ctx context.Context, name string, stage secret.Stage) (s
 	return secret.Version{Number: *resp.VersionNumber, Content: string(raw)}, nil
 }
 
-// SecretID resolves the OCID of the named secret in the configured vault and compartment. A secret
-// that is UPDATING counts: adding a version puts it there for a few seconds, and the next rotation
-// step runs right after.
+// SecretID resolves the OCID of the named, active secret in the configured vault and compartment.
 func (s *Store) SecretID(ctx context.Context, name string) (string, error) {
 	if s.compartmentID == "" {
 		return "", errors.New("SECRET_COMPARTMENT_ID is not set")
@@ -133,23 +131,18 @@ func (s *Store) SecretID(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	resp, err := vc.ListSecrets(ctx, vault.ListSecretsRequest{
-		CompartmentId: common.String(s.compartmentID),
-		VaultId:       common.String(s.vaultID),
-		Name:          common.String(name),
+		CompartmentId:  common.String(s.compartmentID),
+		VaultId:        common.String(s.vaultID),
+		Name:           common.String(name),
+		LifecycleState: vault.SecretSummaryLifecycleStateActive,
 	})
 	if err != nil {
 		return "", fmt.Errorf("find secret %s: %w", name, scrub(err))
 	}
-	var ids []string
-	for _, it := range resp.Items {
-		if it.Id != nil && (it.LifecycleState == vault.SecretSummaryLifecycleStateActive || it.LifecycleState == vault.SecretSummaryLifecycleStateUpdating) {
-			ids = append(ids, *it.Id)
-		}
+	if len(resp.Items) != 1 || resp.Items[0].Id == nil {
+		return "", fmt.Errorf("find secret %s: want exactly one active secret, found %d", name, len(resp.Items))
 	}
-	if len(ids) != 1 {
-		return "", fmt.Errorf("find secret %s: want exactly one active or updating secret, found %d", name, len(ids))
-	}
-	return ids[0], nil
+	return *resp.Items[0].Id, nil
 }
 
 // AddPending stores content as a new PENDING version of the named secret.

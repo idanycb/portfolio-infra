@@ -101,24 +101,16 @@ func TestVersionErrors(t *testing.T) {
 
 func TestSecretID(t *testing.T) {
 	ctx := context.Background()
-	summary := func(id string, state vault.SecretSummaryLifecycleStateEnum) vault.SecretSummary {
-		return vault.SecretSummary{Id: common.String(id), LifecycleState: state}
-	}
-	fv := &fakeVaults{}
+	fv := &fakeVaults{items: []vault.SecretSummary{{Id: common.String("ocid1.s")}}}
 	s := New(&fakeSecrets{}, fv, "vault-1", "comp-1")
-	// Adding a version leaves the secret UPDATING while the next rotation step looks it up.
-	for _, state := range []vault.SecretSummaryLifecycleStateEnum{vault.SecretSummaryLifecycleStateActive, vault.SecretSummaryLifecycleStateUpdating} {
-		fv.items = []vault.SecretSummary{summary("ocid1.old", vault.SecretSummaryLifecycleStatePendingDeletion), summary("ocid1.s", state)}
-		id, err := s.SecretID(ctx, "name")
-		if err != nil || id != "ocid1.s" {
-			t.Fatalf("%s: %q %v", state, id, err)
-		}
+	id, err := s.SecretID(ctx, "name")
+	if err != nil || id != "ocid1.s" {
+		t.Fatalf("%q %v", id, err)
 	}
-	if *fv.list.CompartmentId != "comp-1" || *fv.list.VaultId != "vault-1" || *fv.list.Name != "name" {
+	if *fv.list.CompartmentId != "comp-1" || *fv.list.VaultId != "vault-1" || *fv.list.Name != "name" || fv.list.LifecycleState != vault.SecretSummaryLifecycleStateActive {
 		t.Fatalf("list request %+v", fv.list)
 	}
-	active := vault.SecretSummaryLifecycleStateActive
-	for _, items := range [][]vault.SecretSummary{nil, {summary("a", active), summary("b", active)}, {summary("d", vault.SecretSummaryLifecycleStateDeleted)}} {
+	for _, items := range [][]vault.SecretSummary{nil, {{Id: common.String("a")}, {Id: common.String("b")}}} {
 		fv.items = items
 		if _, err := s.SecretID(ctx, "name"); err == nil {
 			t.Fatalf("%d items accepted", len(items))
@@ -131,7 +123,7 @@ func TestSecretID(t *testing.T) {
 
 func TestAddPendingAndPromote(t *testing.T) {
 	ctx := context.Background()
-	fv := &fakeVaults{items: []vault.SecretSummary{{Id: common.String("ocid1.s"), LifecycleState: vault.SecretSummaryLifecycleStateActive}}}
+	fv := &fakeVaults{items: []vault.SecretSummary{{Id: common.String("ocid1.s")}}}
 	s := New(&fakeSecrets{}, fv, "v", "c")
 	if err := s.AddPending(ctx, "n", "TOKEN"); err != nil {
 		t.Fatal(err)
