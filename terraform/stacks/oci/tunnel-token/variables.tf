@@ -47,3 +47,13 @@ variable "token_image" {
     error_message = "token_image must be <repo>:<tag>@sha256:<digest>. Run infra functions-push and paste the reference it prints."
   }
 }
+
+variable "alert_email" {
+  description = "Email that receives the alert when anything but the tunnel functions reads a secret in the tunnel Vault. OCI sends a confirmation link first. Set it in terraform.tfvars.json, which git ignores."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alert_email))
+    error_message = "alert_email must be an email address."
+  }
+}

@@ -1,5 +1,6 @@
 {
   "cluster_issuer": "https://kubernetes.default.svc.cluster.local",
   "rotate_image": "REGION.ocir.io/NAMESPACE/tunnel-rotate:TAG@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-  "token_image": "REGION.ocir.io/NAMESPACE/tunnel-token:TAG@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  "token_image": "REGION.ocir.io/NAMESPACE/tunnel-token:TAG@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "alert_email": "you+tunnel-alerts@example.com"
 }
