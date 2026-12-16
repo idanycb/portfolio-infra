@@ -308,6 +308,7 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 	pods := map[string][]map[string]string{}
 	namespaces := map[string]map[string]string{}
 	var workloads, policies []located
+	var podSpecParams obj
 	for ns, labels := range externalNamespaces {
 		namespaces[ns] = maps.Clone(labels)
 	}
@@ -345,6 +346,8 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 					pods[docNS] = append(pods[docNS], strMap(meta["labels"]))
 				case kind == "NetworkPolicy":
 					policies = append(policies, located{app.Name, doc, docNS})
+				case kind == "ConfigMap" && docNS == cloudflaredNamespace && str(m(doc, "metadata")["name"]) == cloudflaredSpecConfigMap:
+					podSpecParams = doc
 				case kind == "Namespace":
 					name := str(m(doc, "metadata")["name"])
 					if namespaces[name] == nil {
@@ -451,7 +454,14 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		}
 	}
 
-	// 5. Every child Application carries a sync wave.
+	// 5. The cloudflared admission policy's expected values still equal the Deployment.
+	for _, w := range workloads {
+		if w.ns == cloudflaredNamespace && str(w.doc["kind"]) == "Deployment" && str(m(w.doc, "metadata")["name"]) == "cloudflared" {
+			errs = append(errs, cloudflaredSpecDrift(w.doc, podSpecParams)...)
+		}
+	}
+
+	// 6. Every child Application carries a sync wave.
 	for _, a := range apps {
 		if a.Wave == nil {
 			errs = append(errs, fmt.Sprintf("waves: Application %s has no argocd.argoproj.io/sync-wave", a.Name))
@@ -461,4 +471,65 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 	summary := fmt.Sprintf("checked %d workloads, %d network policies, %d namespaces: %d problem(s)",
 		len(workloads), len(policies), len(namespaces), len(errs))
 	return errs, summary, nil
+}
+
+const (
+	cloudflaredNamespace     = "cloudflared"
+	cloudflaredSpecConfigMap = "cloudflared-pod-spec"
+)
+
+// cloudflaredSpecDrift compares the cloudflared-pod-spec ConfigMap (the expected values the
+// cloudflared-pod-spec ValidatingAdmissionPolicy checks pods against) with the Deployment's pod template.
+// A drift would make the policy deny the Deployment's own pods, or let a different pod through.
+func cloudflaredSpecDrift(deployment, params obj) []string {
+	if params == nil {
+		return []string{"admission: ConfigMap cloudflared/" + cloudflaredSpecConfigMap + " is missing, so the cloudflared pod policy has no parameters"}
+	}
+	_, spec := podTemplate(deployment)
+	init, main := list(spec["initContainers"]), list(spec["containers"])
+	if len(init) != 1 || len(main) != 1 {
+		return []string{"admission: the cloudflared Deployment must have exactly one init container and one container"}
+	}
+	fetch, cf := m(init[0]), m(main[0])
+	data := strMap(params["data"])
+	want := map[string]string{
+		"fetchTokenImage":    str(fetch["image"]),
+		"cloudflaredImage":   str(cf["image"]),
+		"cloudflaredCommand": strings.Join(strs(cf["command"]), "\n"),
+		"cloudflaredArgs":    strings.Join(strs(cf["args"]), "\n") + "\n",
+	}
+	if c := strs(fetch["command"]); len(c) == 3 && c[0] == "sh" && c[1] == "-c" {
+		want["fetchTokenScript"] = c[2]
+	} else {
+		want["fetchTokenScript"] = "<the init container command must be: sh -c SCRIPT>"
+	}
+	var errs []string
+	if env := list(fetch["env"]); len(env) == 1 {
+		ref := m(env[0], "valueFrom", "configMapKeyRef")
+		want["endpointConfigMap"], want["endpointKey"] = str(ref["name"]), str(ref["key"])
+		if str(m(env[0])["name"]) != "HOST" {
+			errs = append(errs, "admission: the fetch-token init container's only env var must be HOST from a ConfigMap")
+		}
+	} else {
+		errs = append(errs, "admission: the fetch-token init container must have exactly one env var, HOST from a ConfigMap")
+	}
+	keys := make([]string, 0, len(want))
+	for k := range want {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if data[k] != want[k] {
+			errs = append(errs, fmt.Sprintf("admission: %s in ConfigMap %s differs from the cloudflared Deployment (copy it from deployment.yaml)", k, cloudflaredSpecConfigMap))
+		}
+	}
+	return errs
+}
+
+func strs(v any) []string {
+	var out []string
+	for _, e := range list(v) {
+		out = append(out, str(e))
+	}
+	return out
 }

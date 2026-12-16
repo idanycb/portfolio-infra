@@ -1,0 +1,70 @@
+# Only the Deployment's pod may use the cloudflared service account.
+# That account is the one the token gateway trusts for /token, so a pod that runs anything else under it could
+# send the account's token (or the tunnel token it fetches) somewhere else. A pod with that service account must
+# run exactly the images, commands, arguments and endpoint env of deployment.yaml (copied into the
+# cloudflared-pod-spec ConfigMap) and have no sidecars. Image and command bumps touch both files.
+# Break-glass: a cluster-admin deletes the binding.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cloudflared-pod-spec
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: cloudflared
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: uses-cloudflared-service-account
+      expression: "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'cloudflared'"
+  variables:
+    - name: init
+      expression: "has(object.spec.initContainers) ? object.spec.initContainers : []"
+    - name: main
+      expression: "object.spec.containers"
+  validations:
+    - expression: "variables.init.size() == 1 && variables.main.size() == 1"
+      message: "A pod using the cloudflared service account has exactly one init container and one container."
+    - expression: >-
+        variables.init.all(c,
+          c.name == 'fetch-token' &&
+          c.image == params.data.fetchTokenImage &&
+          has(c.command) && c.command == ['sh', '-c', params.data.fetchTokenScript] &&
+          (!has(c.args) || c.args.size() == 0) &&
+          !has(c.envFrom) &&
+          has(c.env) && c.env.size() == 1 && c.env[0].name == 'HOST' && !has(c.env[0].value) &&
+          has(c.env[0].valueFrom) && has(c.env[0].valueFrom.configMapKeyRef) &&
+          c.env[0].valueFrom.configMapKeyRef.name == params.data.endpointConfigMap &&
+          c.env[0].valueFrom.configMapKeyRef.key == params.data.endpointKey)
+      message: "The init container must be the pinned fetch-token one: same image, command and HOST endpoint as the cloudflared Deployment."
+    - expression: >-
+        variables.main.all(c,
+          c.image == params.data.cloudflaredImage &&
+          has(c.command) && c.command == [params.data.cloudflaredCommand] &&
+          has(c.args) && c.args == params.data.cloudflaredArgs.split('\n').filter(a, a != '') &&
+          !has(c.env) && !has(c.envFrom))
+      message: "The container must be the pinned cloudflared one: same image, command and arguments as the cloudflared Deployment, with no env."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cloudflared-pod-spec
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: cloudflared-pod-spec
+  validationActions: ["Deny"]
+  paramRef:
+    name: cloudflared-pod-spec
+    namespace: cloudflared
+    parameterNotFoundAction: Deny
