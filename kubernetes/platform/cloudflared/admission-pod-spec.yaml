@@ -39,7 +39,7 @@ spec:
         variables.init.all(c,
           c.name == 'fetch-token' &&
           c.image == params.data.fetchTokenImage &&
-          has(c.command) && c.command == ['sh', '-c', params.data.fetchTokenScript] &&
+          has(c.command) && c.command == ['sh', '-c', string(params.data.fetchTokenScript)] &&
           (!has(c.args) || c.args.size() == 0) &&
           !has(c.envFrom) &&
           has(c.env) && c.env.size() == 1 && c.env[0].name == 'HOST' && !has(c.env[0].value) &&
@@ -50,7 +50,7 @@ spec:
     - expression: >-
         variables.main.all(c,
           c.image == params.data.cloudflaredImage &&
-          has(c.command) && c.command == [params.data.cloudflaredCommand] &&
+          has(c.command) && c.command == [string(params.data.cloudflaredCommand)] &&
           has(c.args) && c.args == params.data.cloudflaredArgs.split('\n').filter(a, a != '') &&
           !has(c.env) && !has(c.envFrom))
       message: "The container must be the pinned cloudflared one: same image, command and arguments as the cloudflared Deployment, with no env."
