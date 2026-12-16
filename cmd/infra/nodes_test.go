@@ -145,7 +145,7 @@ func poolJSON(poolImage string) string {
 	node := func(id, ip string) string {
 		return `{"id":"ocid1.instance.` + id + `","name":"` + ip + `","private-ip":"` + ip + `","lifecycle-state":"ACTIVE","availability-domain":"AD-1"}`
 	}
-	return `{"data":{"id":"ocid1.nodepool.x","kubernetes-version":"v1.37.1","node-source-details":{"image-id":"` + poolImage + `"},"nodes":[` +
+	return `{"data":{"id":"ocid1.nodepool.x","kubernetes-version":"v1.37.1","node-source-details":{"image-id":"` + poolImage + `","boot-volume-size-in-gbs":50},"nodes":[` +
 		node("a", "10.0.1.10") + "," + node("b", "10.0.1.11") + `]}}`
 }
 
@@ -220,7 +220,7 @@ func TestNodesUpdateIssuesOneBootVolumeReplacingUpdateWithTheNewestImage(t *test
 	}
 	for _, want := range []string{
 		"--node-pool-id ocid1.nodepool.x",
-		`"imageId":"ocid1.image.new"`,
+		`"imageId":"ocid1.image.new"`, `"bootVolumeSizeInGBs":50`,
 		`"cycleModes":["BOOT_VOLUME_REPLACE"]`, `"maximumSurge":"0"`, `"maximumUnavailable":"1"`, `"isNodeCyclingEnabled":true`,
 	} {
 		if !strings.Contains(got[0], want) {

@@ -84,6 +84,7 @@ type nodeView struct {
 // snapshot is everything the two commands decide on.
 type snapshot struct {
 	PoolID  string
+	BootGB  int       // the pool's boot volume size, resent so the update changes only the image
 	Current nodeImage // the pool's image
 	Newest  nodeImage
 	Nodes   []nodeView
@@ -210,6 +211,7 @@ type ociPool struct {
 		K8s               string `json:"kubernetes-version"`
 		NodeSourceDetails struct {
 			ImageID string `json:"image-id"`
+			BootGB  int    `json:"boot-volume-size-in-gbs"`
 		} `json:"node-source-details"`
 		Nodes []struct {
 			ID      string `json:"id"`
@@ -361,6 +363,9 @@ func (e *nodeEnv) snapshot() (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
+	if pool.Data.NodeSourceDetails.BootGB == 0 {
+		return snapshot{}, fmt.Errorf("the node pool %s reports no boot volume size", e.poolID)
+	}
 	cur := e.image(pool.Data.NodeSourceDetails.ImageID)
 	if cur.Name == "" || cur.K8s == "" {
 		return snapshot{}, fmt.Errorf("the node pool image %s is not an Oracle Linux aarch64 OKE image I can read", cur.ID)
@@ -373,7 +378,7 @@ func (e *nodeEnv) snapshot() (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
-	s := snapshot{PoolID: e.poolID, Current: cur, Newest: newestImage(sources, cur, pool.Data.K8s)}
+	s := snapshot{PoolID: e.poolID, BootGB: pool.Data.NodeSourceDetails.BootGB, Current: cur, Newest: newestImage(sources, cur, pool.Data.K8s)}
 	for _, n := range pool.Data.Nodes {
 		id, err := e.bootImageID(n.AD, n.ID)
 		if err != nil {
@@ -434,7 +439,7 @@ func cmdNodesUpdate(o opts) error {
 		return err
 	}
 	out, err := e.oci.out("ce", "node-pool", "update", "--node-pool-id", e.poolID,
-		"--node-source-details", fmt.Sprintf(`{"sourceType":"IMAGE","imageId":%q}`, target.ID),
+		"--node-source-details", fmt.Sprintf(`{"sourceType":"IMAGE","imageId":%q,"bootVolumeSizeInGBs":%d}`, target.ID, s.BootGB),
 		"--node-pool-cycling-details", cyclingDetails, "--force")
 	if err != nil {
 		return err
