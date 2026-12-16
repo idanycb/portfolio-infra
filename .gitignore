@@ -24,3 +24,6 @@ bootstrap/cloud-init.yaml
 schemas/
 # go build ./cmd/infra output
 /infra
+
+# Claude Code agent worktrees
+.claude/worktrees/
