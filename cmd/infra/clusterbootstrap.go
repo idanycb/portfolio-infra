@@ -37,7 +37,7 @@ func cmdClusterBootstrap(o opts) error {
 	if err := createNamespaces(argocdNamespace, esoNamespace); err != nil {
 		return err
 	}
-	setup, err := openInfisicalSetup()
+	setup, err := openInfisicalSetup(o, true)
 	if err != nil {
 		return err
 	}

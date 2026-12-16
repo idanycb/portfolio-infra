@@ -41,12 +41,12 @@ func init() {
 		{"functions-push", "", "Build the two function images for arm64 and push them to OCIR; prints the digest references for the tunnel-token stack", cmdFunctionsPush},
 		{"tunnel-rotate", "[-y]", "Rotate the tunnel token in OCI Vault now and wait for the outcome", cmdTunnelRotate},
 		{"tunnel", "", "Open a Bastion port forward to the private Kubernetes API and keep it up until Ctrl-C", cmdTunnel},
-		{"cluster-bootstrap", "", "Through the Bastion tunnel: trust the cluster keys in Infisical, install Argo CD, apply the root app (needs INFISICAL_IDENTITY_ID)", cmdClusterBootstrap},
-		{"cluster-keys", "", "Make ESO's Infisical identity and both tunnel token gateway deployments trust the cluster's current service-account signing keys", cmdClusterKeys},
+		{"cluster-bootstrap", "[-y]", "Through the Bastion tunnel: find ESO's Infisical machine identity (confirms it unless -y), trust the cluster keys in Infisical, install Argo CD, apply the root app", cmdClusterBootstrap},
+		{"cluster-keys", "[-y]", "Make ESO's Infisical identity and both tunnel token gateway deployments trust the cluster's current service-account signing keys", cmdClusterKeys},
 		{"infisical-jwt-check", "", "Prove ESO's keyless Infisical login end to end: keys, token claims, login, refusals", cmdInfisicalJWTCheck},
 		{"nodes", "", "Show the node pool's image, the newest OKE node image and each node's state (through the Bastion tunnel)", cmdNodes},
 		{"nodes-update", "[-y]", "Roll the worker nodes onto the newest OKE node image, one at a time by boot volume replacement", cmdNodesUpdate},
-		{"smoke", "", "Milestone 1 checks against the live cluster, tunnel and exposure test (needs the cf login, INFISICAL_IDENTITY_ID)", cmdSmoke},
+		{"smoke", "", "Milestone 1 checks against the live cluster, tunnel and exposure test (needs the cf login and a cluster-bootstrap that bound the identity)", cmdSmoke},
 		{"k8s-validate", "", "Render kubernetes/ offline, then kubeconform, yamllint and policy checks (no cluster)", cmdK8sValidate},
 	}
 }

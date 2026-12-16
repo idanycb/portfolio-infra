@@ -97,8 +97,8 @@ func cmdSmoke(o opts) error {
 	}
 	cluster("gitops: every Argo CD Application is Synced and Healthy", func() result { return s.gitopsApplications(deadline) })
 	cluster("gitops: ClusterSecretStore infisical is Ready", func() result { return s.gitopsStore(deadline) })
-	cluster("secrets: Infisical trusts the cluster's current signing keys (needs INFISICAL_IDENTITY_ID)", func() result {
-		setup, err := openInfisicalSetup()
+	cluster("secrets: Infisical trusts the cluster's current signing keys", func() result {
+		setup, err := openInfisicalSetup(s.o, false)
 		if err != nil {
 			return errLines("could not compare the keys:", err)
 		}

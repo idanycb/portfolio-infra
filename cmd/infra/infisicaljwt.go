@@ -13,7 +13,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -193,7 +192,7 @@ func (i *infisical) configureJWTAuth(identity string, want jwtAuthConfig) error 
 		return err
 	}
 	if current == nil {
-		return i.do("attaching JWT Auth to identity "+identity+" (is INFISICAL_IDENTITY_ID right?)", http.MethodPost, jwtAuthPath(identity), want, nil)
+		return i.do("attaching JWT Auth to identity "+identity+"", http.MethodPost, jwtAuthPath(identity), want, nil)
 	}
 	return i.do("updating JWT Auth on identity "+identity, http.MethodPatch, jwtAuthPath(identity), want, nil)
 }
@@ -275,24 +274,13 @@ type infisicalSetup struct {
 	keys     signingKeys
 }
 
-func infisicalIdentity() (string, error) {
-	identity := os.Getenv("INFISICAL_IDENTITY_ID")
-	if identity == "" {
-		return "", errors.New("set INFISICAL_IDENTITY_ID to the ID of ESO's machine identity (Infisical > Organization > Access Control > Identities)")
-	}
-	return identity, nil
-}
-
 // openInfisicalSetup reads the cluster's keys through the kubeconfig KUBECONFIG already names, so a tunnel must be open.
-func openInfisicalSetup() (*infisicalSetup, error) {
-	identity, err := infisicalIdentity()
-	if err != nil {
-		return nil, err
-	}
+// choose lets it pick ESO's identity from the project when the cluster has none bound yet.
+func openInfisicalSetup(o opts, choose bool) (*infisicalSetup, error) {
 	if err := requireCmd("kubectl", "infisical"); err != nil {
 		return nil, err
 	}
-	_, api, err := infisicalProject()
+	project, api, err := infisicalProject()
 	if err != nil {
 		return nil, err
 	}
@@ -304,19 +292,20 @@ func openInfisicalSetup() (*infisicalSetup, error) {
 	if err != nil {
 		return nil, err
 	}
+	identity, _, err := resolveIdentity(inf, project, o, choose)
+	if err != nil {
+		return nil, err
+	}
 	return &infisicalSetup{inf: inf, identity: identity, keys: keys}, nil
 }
 
 // openInfisicalSetupOnTunnel is openInfisicalSetup for a command that has no tunnel yet. The caller defers the close.
-func openInfisicalSetupOnTunnel(o opts) (*infisicalSetup, func(), error) {
-	if _, err := infisicalIdentity(); err != nil {
-		return nil, nil, err
-	}
+func openInfisicalSetupOnTunnel(o opts, choose bool) (*infisicalSetup, func(), error) {
 	_, closeCluster, err := openCluster(o)
 	if err != nil {
 		return nil, nil, err
 	}
-	s, err := openInfisicalSetup()
+	s, err := openInfisicalSetup(o, choose)
 	if err != nil {
 		closeCluster()
 		return nil, nil, err
@@ -348,7 +337,7 @@ func cmdClusterKeys(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	s, closeCluster, err := openInfisicalSetupOnTunnel(o)
+	s, closeCluster, err := openInfisicalSetupOnTunnel(o, true)
 	if err != nil {
 		return err
 	}
@@ -383,7 +372,7 @@ func cmdInfisicalJWTCheck(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	s, closeCluster, err := openInfisicalSetupOnTunnel(o)
+	s, closeCluster, err := openInfisicalSetupOnTunnel(o, false)
 	if err != nil {
 		return err
 	}

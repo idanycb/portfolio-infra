@@ -49,7 +49,8 @@ func errorf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "%s[error]%s %s\n", cRed, cReset, fmt.Sprintf(format, a...))
 }
 
-func stdinIsTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+// stdinIsTerminal is a variable so tests can pose as a terminal.
+var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
 // confirm makes the user type word unless auto is set.
 func confirm(word, prompt string, auto bool) error {
