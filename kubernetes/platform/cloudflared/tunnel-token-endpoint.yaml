@@ -7,4 +7,4 @@ metadata:
   name: tunnel-token-endpoint
   namespace: cloudflared
 data:
-  host: REPLACE-AFTER-tunnel-token-APPLY.invalid
+  host: REPLACE_WITH_TUNNEL_TOKEN_GATEWAY_HOST
