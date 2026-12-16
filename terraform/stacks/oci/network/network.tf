@@ -174,6 +174,8 @@ locals {
         }
         egress_rules = {
           functions_https = merge(local.stateful_tcp, { description = "API Gateway to the tunnel token functions.", dst = "tunnel_functions", dst_type = "NETWORK_SECURITY_GROUP", dst_port_min = 443, dst_port_max = 443 })
+          # The gateway invokes functions through the Functions service endpoint, not the function's VNIC.
+          oci_https = merge(local.stateful_tcp, { description = "API Gateway to the Functions invoke endpoint through the Service Gateway.", dst = local.all_oci, dst_type = "SERVICE_CIDR_BLOCK", dst_port_min = 443, dst_port_max = 443 })
         }
       }
 
