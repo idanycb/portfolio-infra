@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -598,10 +599,25 @@ func jsonString(v any) string {
 	return string(b)
 }
 
+// cloudflareResolver resolves through 1.1.1.1, which sees a new record in a Cloudflare zone within
+// seconds. The laptop's resolver may hold an NXDOMAIN for the temporary hostname for the zone's
+// negative TTL (30 minutes), which is longer than the public path checks wait.
+var cloudflareResolver = &net.Resolver{
+	PreferGo: true,
+	Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, "1.1.1.1:53")
+	},
+}
+
 // noRedirects matches curl without -L: an Access login redirect must not count as the app answering.
 var noRedirects = &http.Client{
 	Timeout:       15 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{Timeout: 10 * time.Second, Resolver: cloudflareResolver}).DialContext,
+		// A fresh connection per request, so a retry never reuses one opened before the record existed.
+		DisableKeepAlives: true,
+	},
 }
 
 func (s *smoke) get(withToken bool) (int, string, error) {
