@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -202,7 +203,7 @@ func TestAskTokenFailsBeforeAnyOtherCallWhenAPermissionIsMissing(t *testing.T) {
 	if err == nil {
 		t.Fatal("a token without DNS Read, Cloudflare Tunnel Read and Workers Routes Read passed")
 	}
-	for _, want := range []string{"Zone › DNS › Read, with Zone Resources: Include › Specific zone › example.com", "Account › Cloudflare Tunnel › Read", "Zone › Workers Routes › Read", "3 permission(s)"} {
+	for _, want := range []string{"Zone › DNS › Read, with Zone Resources: Include › All zones from an account (or Specific zone › example.com)", "Account › Cloudflare Tunnel › Read", "Zone › Workers Routes › Read", "3 permission(s)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q:\n%v", want, err)
 		}
@@ -241,7 +242,7 @@ func TestAskTokenPrintsWhatTheCommandNeedsAndHowToMakeTheToken(t *testing.T) {
 	if c.accountID != testAccount || c.cfg.Zone != "example.com" {
 		t.Errorf("client = %+v", c.cfg)
 	}
-	for _, want := range []string{"infra cloudflare-apply needs", "Account › Account API Tokens › Read", "Zone › Zone › Read, with Zone Resources: Include › Specific zone › example.com", "Zone › DNS › Read, with Zone Resources: Include › Specific zone › example.com",
+	for _, want := range []string{"infra cloudflare-apply needs", "Account › Account API Tokens › Read", "Zone › Zone › Read, with Zone Resources: Include › All zones from an account (or Specific zone › example.com)", "Zone › DNS › Read, with Zone Resources: Include › All zones from an account (or Specific zone › example.com)",
 		"Account › Cloudflare Tunnel › Edit", "Manage Account > Account API Tokens", "expiry today", "client IP filter"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, stderr)
@@ -332,7 +333,7 @@ func TestAskTokenChecksTheZoneScope(t *testing.T) {
 	f.token = base
 	f.token.Policies = append(f.token.Policies, zoneGrant("zone-other")...)
 	_, _, err := asking(t, "check", needed)
-	if err == nil || !strings.Contains(err.Error(), "Zone › DNS › Read, with Zone Resources: Include › Specific zone › example.com") {
+	if err == nil || !strings.Contains(err.Error(), "Zone › DNS › Read, with Zone Resources: Include › All zones from an account (or Specific zone › example.com)") {
 		t.Errorf("a grant on another zone passed: %v", err)
 	}
 
@@ -550,5 +551,62 @@ func TestAskTokenReadsWorkerTagsForAWorkerScopedPermission(t *testing.T) {
 	grant("tag-blog")
 	if _, _, err := asking(t, "worker-secrets", needed); err != nil {
 		t.Errorf("a tag-keyed token failed: %v", err)
+	}
+}
+
+func TestTokenTemplateURLTicksEveryKnownGroupAndNamesTheRest(t *testing.T) {
+	needed := withImplied(cloudflareApplyNeeds)
+	link, manual := tokenTemplateURL("cloudflare-apply", needed)
+	u, err := url.Parse(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Host != "dash.cloudflare.com" || u.Query().Get("to") != "/:account/api-tokens" || u.Query().Get("name") != "infra cloudflare-apply" {
+		t.Errorf("link = %s", link)
+	}
+	if strings.Contains(link, "+") {
+		t.Errorf("spaces encoded as +: %s", link)
+	}
+	var keys []struct{ Key, Type string }
+	if err := json.Unmarshal([]byte(u.Query().Get("permissionGroupKeys")), &keys); err != nil {
+		t.Fatalf("permissionGroupKeys is not a JSON array: %v", err)
+	}
+	for _, n := range needed {
+		ticked := slices.ContainsFunc(keys, func(k struct{ Key, Type string }) bool { return n.perm.id != "" && k.Key == n.perm.id })
+		named := slices.ContainsFunc(manual, func(m need) bool { return m.perm.name == n.perm.name })
+		if ticked == named {
+			t.Errorf("%s: ticked=%v, listed as manual=%v; want exactly one", n.perm.name, ticked, named)
+		}
+	}
+	for _, k := range keys {
+		if k.Key == permDNSRead.id && k.Type != "read" {
+			t.Errorf("DNS Read has type %q", k.Type)
+		}
+	}
+}
+
+func TestAskTokenPrintsTheTokenLinkAndTheIDsItLearned(t *testing.T) {
+	cfDir(t)
+	f := newFakeCF(t)
+	f.grant(cloudflareApplyNeeds)
+	_, stderr, err := asking(t, "cloudflare-apply", cloudflareApplyNeeds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"https://dash.cloudflare.com/?to=/:account/api-tokens&", "add them by hand: Cloudflare Tunnel Write", `"Cloudflare Tunnel Write": "id-cloudflare-tunnel-write"`} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
+	}
+}
+
+func TestAskTokenFailsWhenTheTableHasTheWrongIDForAGroup(t *testing.T) {
+	cfDir(t)
+	f := newFakeCF(t)
+	f.groups = append(slicesWithout(everyPermission(), permZeroTrustRead.name), permGroup{ID: "ffffffffffffffffffffffffffffffff", Name: permZeroTrustRead.name})
+	f.grant(cloudflareCheckNeeds)
+	_, _, err := asking(t, "cloudflare-check", cloudflareCheckNeeds)
+	if err == nil || !strings.Contains(err.Error(), `"Zero Trust Read" the id `+permZeroTrustRead.id+`, but Cloudflare says its id is ffffffffffffffffffffffffffffffff`) {
+		t.Errorf("a wrong id in the table passed: %v", err)
 	}
 }

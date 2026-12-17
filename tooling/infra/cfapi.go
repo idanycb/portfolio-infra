@@ -268,10 +268,10 @@ var (
 	permWorkersRoutes     = permission{"Workers Routes Write", "28f4b596e7d643029c524985477ae49a", zoneScope}
 	permRedirectsWrite    = permission{"Dynamic URL Redirects Write", "74e1036f577a48528b78d2413b40538d", zoneScope}
 
-	permZoneRead       = permission{"Zone Read", "", zoneScope}
-	permTunnelRead     = permission{"Cloudflare Tunnel Read", "", accountScope}
+	permZoneRead       = permission{"Zone Read", "c8fed203ed3043cba015a93ad1616f1f", zoneScope}
+	permTunnelRead     = permission{"Cloudflare Tunnel Read", "efea2ab8357b47888938f101ae5e053f", accountScope}
 	permTunnelWrite    = permission{"Cloudflare Tunnel Write", "", accountScope}
-	permZeroTrustRead  = permission{"Zero Trust Read", "", accountScope}
+	permZeroTrustRead  = permission{"Zero Trust Read", "3f376c8e6f764a938b848bd01c8995c4", accountScope}
 	permAppsRead       = permission{"Access: Apps and Policies Read", "", accountScope}
 	permAppsWrite      = permission{"Access: Apps and Policies Write", "", accountScope}
 	permSvcTokensRead  = permission{"Access: Service Tokens Read", "", accountScope}
@@ -307,7 +307,7 @@ func (n need) describe(zone string) string {
 	}
 	switch n.perm.scope {
 	case zoneScope:
-		return fmt.Sprintf("%s, with Zone Resources: Include › Specific zone › %s  (API name %q)", path("Zone"), zone, n.perm.name)
+		return fmt.Sprintf("%s, with Zone Resources: Include › All zones from an account (or Specific zone › %s)  (API name %q)", path("Zone"), zone, n.perm.name)
 	case workerScriptScope:
 		return fmt.Sprintf("%s on Worker %s  (API name %q)", n.perm.name, or(n.target, "?"), n.perm.name)
 	}
@@ -487,6 +487,37 @@ func readAPIToken() (string, error) {
 
 const tokenAdvice = "Create it in the dashboard under Manage Account > Account API Tokens (not My Profile): expiry today, client IP filter set to your current IP."
 
+// tokenFormURL is the dashboard's account token form. The dashboard asks which account when there are several.
+const tokenFormURL = "https://dash.cloudflare.com/?to=/:account/api-tokens"
+
+// tokenTemplateURL opens the token form with every need whose group id is known already ticked
+// (developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template). The form cannot
+// preset a zone, so zone scope stays manual. It also returns the needs the link cannot tick.
+func tokenTemplateURL(command string, needed []need) (string, []need) {
+	type templateKey struct {
+		Key  string `json:"key"`
+		Type string `json:"type"` // ignored by Cloudflare when key is an id
+	}
+	var keys []templateKey
+	var manual []need
+	for _, n := range needed {
+		if n.perm.id == "" {
+			manual = append(manual, n)
+			continue
+		}
+		typ := "edit"
+		if strings.HasSuffix(n.perm.name, " Read") {
+			typ = "read"
+		}
+		if k := (templateKey{n.perm.id, typ}); !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	b, _ := json.Marshal(keys)
+	q := url.Values{"permissionGroupKeys": {string(b)}, "name": {"infra " + command}}
+	return tokenFormURL + "&" + strings.ReplaceAll(q.Encode(), "+", "%20"), manual
+}
+
 // verify confirms the token is an active account-owned token for this account and returns its ID.
 func (c *cfClient) verify() (string, error) {
 	var v struct {
@@ -527,6 +558,15 @@ func askToken(command string, needed []need) (*cfClient, error) {
 		fmt.Fprintf(os.Stderr, "  - %s\n", n.describe(cfg.Zone))
 	}
 	fmt.Fprintln(os.Stderr, tokenAdvice)
+	link, manual := tokenTemplateURL(command, needed)
+	fmt.Fprintf(os.Stderr, "This link opens the form with the permissions ticked. Set Zone Resources to All zones, plus the expiry and IP filter, there:\n  %s\n", link)
+	if len(manual) > 0 {
+		names := make([]string, len(manual))
+		for i, n := range manual {
+			names[i] = n.perm.name
+		}
+		fmt.Fprintf(os.Stderr, "The link cannot tick these yet (no group id in tooling/infra/cfapi.go), so add them by hand: %s\n", strings.Join(names, ", "))
+	}
 	token, err := readAPIToken()
 	if err != nil {
 		return nil, err
@@ -584,14 +624,20 @@ func (c *cfClient) checkPermissionNames(needed []need) error {
 		return fmt.Errorf("list the permission groups: %w", err)
 	}
 	c.groups = groups
-	var lines, seen []string
+	var lines, seen, learned []string
 	for _, n := range needed {
 		p := n.perm
 		if slices.Contains(seen, p.name) {
 			continue
 		}
 		seen = append(seen, p.name)
-		if _, ok := c.groupID(p); ok {
+		if id, ok := c.groupID(p); ok {
+			switch {
+			case p.id == "":
+				learned = append(learned, fmt.Sprintf("%q: %q", p.name, id))
+			case id != p.id:
+				lines = append(lines, fmt.Sprintf("infra gives permission group %q the id %s, but Cloudflare says its id is %s.", p.name, p.id, id))
+			}
 			continue
 		}
 		line := fmt.Sprintf("infra asks for permission group %q, which Cloudflare doesn't have.", p.name)
@@ -601,7 +647,10 @@ func (c *cfClient) checkPermissionNames(needed []need) error {
 		lines = append(lines, line)
 	}
 	if len(lines) > 0 {
-		return errors.New(strings.Join(lines, "\n") + "\nThis is a bug in the permission table in tooling/infra/cfapi.go. Fix the name there.")
+		return errors.New(strings.Join(lines, "\n") + "\nThis is a bug in the permission table in tooling/infra/cfapi.go. Fix it there.")
+	}
+	if len(learned) > 0 {
+		infof("Put these group ids in the permission table in tooling/infra/cfapi.go so the token link ticks them: %s", strings.Join(learned, ", "))
 	}
 	return nil
 }
