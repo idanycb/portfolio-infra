@@ -6,13 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
-
-	"golang.org/x/term"
 )
 
 // The tunnel token lives in OCI Vault. The laptop writes the Cloudflare API token
@@ -28,7 +24,7 @@ const (
 )
 
 // tunnelPermissions are the permissions the API token needs: read and edit tunnels, nothing else.
-var tunnelPermissions = []string{"Cloudflare Tunnel Read", "Cloudflare Tunnel Write"}
+var tunnelPermissions = []string{permTunnelRead.name, permTunnelWrite.name}
 
 // tunnelStack is what the CLI reads from the tunnel-token stack's outputs.
 type tunnelStack struct {
@@ -167,91 +163,25 @@ type apiTokenSecret struct {
 	APIToken  string `json:"api_token"`
 }
 
-// cloudflareAPI is the Cloudflare API's base URL. A variable so tests can point it at httptest.
-var cloudflareAPI = "https://api.cloudflare.com"
-
-// tokenInput is where the token is read from when stdin is not a terminal.
-var tokenInput io.Reader = os.Stdin
-
-// readAPIToken reads the token without echo from a terminal, or from stdin when there is none.
-func readAPIToken() (string, error) {
-	var raw []byte
-	var err error
-	if stdinIsTerminal() {
-		fmt.Fprintf(os.Stderr, "Create an account-owned API token in the Cloudflare dashboard (Manage account > API Tokens) with only these permissions: %s.\nPaste it here (input is hidden): ",
-			strings.Join(tunnelPermissions, " and "))
-		raw, err = term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-	} else {
-		raw, err = io.ReadAll(io.LimitReader(tokenInput, 1<<16))
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the token: %w", err)
-	}
-	tok := strings.TrimSpace(string(raw))
-	if tok == "" {
-		return "", errors.New("no token given")
-	}
-	return tok, nil
-}
-
-// cfGet calls the Cloudflare API with the token as bearer and decodes the result. Errors never contain the token.
-func cfGet(token, path string, into any) error {
-	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(cloudflareAPI, "/")+path, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("GET %s: %w", path, errors.Unwrap(err))
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: %s", path, resp.Status)
-	}
-	return json.Unmarshal(body, into)
-}
-
-// checkAPIToken confirms the token is active and can read the tunnel.
-func checkAPIToken(token, accountID, tunnelID string) error {
-	var v struct {
-		Result struct {
-			Status string `json:"status"`
-		} `json:"result"`
-	}
-	if err := cfGet(token, "/client/v4/accounts/"+accountID+"/tokens/verify", &v); err != nil {
-		return fmt.Errorf("verify the token: %w", err)
-	}
-	if v.Result.Status != "active" {
-		return fmt.Errorf("the token is not active (status %q)", v.Result.Status)
-	}
-	var t struct{}
-	if err := cfGet(token, "/client/v4/accounts/"+accountID+"/cfd_tunnel/"+tunnelID, &t); err != nil {
-		return fmt.Errorf("read the tunnel with the token (does it have Cloudflare Tunnel Read, and is it owned by this account?): %w", err)
-	}
-	return nil
-}
-
 // cmdCloudflareToken stores a Cloudflare API token that the operator created in the dashboard
 // as a new version of the cloudflare-api-token secret. Rerunning it with a new token rotates it.
 func cmdCloudflareToken(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	return cloudflareToken(o, cloudflareFoundation)
+	return cloudflareToken(o)
 }
 
-func cloudflareToken(o opts, lookup func() (foundation, error)) error {
+// cloudflareToken reads the tunnel-only token once and uses it for both the tunnel lookup and the
+// Vault write. It cannot read its own policy (it has no token permissions), so it is only verified.
+func cloudflareToken(o opts) error {
 	if inCI() {
 		return errors.New("refusing to run in CI: the token is stored from the laptop")
 	}
 	if err := requireCmd("oci"); err != nil {
 		return err
 	}
-	f, err := lookup()
+	cfg, err := loadCloudflareConfig()
 	if err != nil {
 		return err
 	}
@@ -263,20 +193,27 @@ func cloudflareToken(o opts, lookup func() (foundation, error)) error {
 	if err != nil {
 		return err
 	}
+	fmt.Fprintf(os.Stderr, "Create an account-owned API token in the Cloudflare dashboard (Manage Account > Account API Tokens) with only these permissions: %s.\n",
+		strings.Join(tunnelPermissions, " and "))
 	token, err := readAPIToken()
 	if err != nil {
 		return err
 	}
-	if err := checkAPIToken(token, f.AccountID, f.TunnelID); err != nil {
+	c := newCFClient(token, cfg)
+	if _, err := c.verify(); err != nil {
 		return err
 	}
-	okf("The token is active and can read tunnel %s.", f.TunnelID)
+	tunnel, err := findTunnel(c, cfg.Tunnel.Name)
+	if err != nil {
+		return fmt.Errorf("read the tunnel with the token (does it have Cloudflare Tunnel Read?): %w", err)
+	}
+	okf("The token is active and can read tunnel %s.", tunnel.ID)
 
-	fmt.Fprintf(os.Stderr, "Store a new version of the Vault secret cloudflare-api-token for account %s, tunnel %s.\n", f.AccountID, f.TunnelID)
+	fmt.Fprintf(os.Stderr, "Store a new version of the Vault secret cloudflare-api-token for account %s, tunnel %s.\n", cfg.AccountID, tunnel.ID)
 	if err := confirm("store", "Proceed?", o.yes); err != nil {
 		return err
 	}
-	content, err := json.Marshal(apiTokenSecret{AccountID: f.AccountID, TunnelID: f.TunnelID, APIToken: token})
+	content, err := json.Marshal(apiTokenSecret{AccountID: cfg.AccountID, TunnelID: tunnel.ID, APIToken: token})
 	if err != nil {
 		return err
 	}

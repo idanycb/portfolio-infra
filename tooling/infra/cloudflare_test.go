@@ -1,14 +1,19 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"os"
-	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-const testConfig = `zone: example.com
+const testConfig = `account_id: 0123456789abcdef0123456789abcdef
+zone: example.com
 tunnel:
   name: portfolio
   ingress:
@@ -39,7 +44,7 @@ func mustConfig(t *testing.T) cfConfig {
 func goodState(cfg cfConfig) cfState {
 	remote := true
 	return cfState{
-		ZoneID: "zone1", AccountID: "acct", ZoneStatus: "active", ZeroTrust: true,
+		ZoneID: "zone1", ZoneStatus: "active", ZeroTrust: true,
 		Tunnels: []cfTunnel{{ID: "tun-1", Name: "portfolio", RemoteConfig: &remote}},
 		Ingress: append([]ingressRule(nil), cfg.Tunnel.Ingress...),
 		DNS: []liveRecord{
@@ -89,7 +94,7 @@ func TestCheckFlagsEachProblemOnItsOwnCheck(t *testing.T) {
 		{"ingress drift", func(st *cfState) { st.Ingress = st.Ingress[1:] }, []string{"tunnel: ingress"}, "- *.example.com -> http://gateway:80"},
 		{"unexpected record", func(st *cfState) {
 			st.DNS = append(st.DNS, liveRecord{"old9", dnsRecord{"A", "api.example.com", "1.2.3.4", false}})
-		}, []string{"dns:"}, "cf dns records delete old9 --zone example.com --force"},
+		}, []string{"dns:"}, "delete record old9 in the dashboard (example.com > DNS > Records), or: curl -X DELETE -H \"Authorization: Bearer $TOKEN\" https://api.cloudflare.com/client/v4/zones/zone1/dns_records/old9"},
 		{"declared record missing", func(st *cfState) { st.DNS = st.DNS[:2] }, []string{"dns:"}, "missing: TXT resend._domainkey.example.com"},
 		{"proxied differs", func(st *cfState) { st.DNS[0].Proxied = true }, []string{"dns:"}, "missing: CNAME send.example.com"},
 	}
@@ -130,7 +135,7 @@ func TestCheckAcceptsAppCNAMEsToTheTunnel(t *testing.T) {
 	)
 	dns := checkCloudflare(cfg, st)[4]
 	text := allText(dns)
-	if dns.ok || strings.Contains(text, "delete a1") || !strings.Contains(text, "delete a2") || !strings.Contains(text, "delete a3") {
+	if dns.ok || strings.Contains(text, "dns_records/a1") || !strings.Contains(text, "dns_records/a2") || !strings.Contains(text, "dns_records/a3") {
 		t.Errorf("dns check:\n%s", text)
 	}
 }
@@ -210,6 +215,7 @@ func TestParseRejectsBadConfig(t *testing.T) {
 		"unknown nested":    strings.Replace(testConfig, "service: http_status:404", "service: http_status:404\n      bogus: x", 1),
 		"no catch-all":      strings.Replace(testConfig, "    - service: http_status:404\n", "", 1),
 		"catch-all first":   strings.Replace(testConfig, "- hostname: \"*.example.com\"\n      service: http://gateway:80\n    - service: http_status:404", "- service: http_status:404\n    - hostname: a.example.com\n      service: http://gateway:80", 1),
+		"no account id":     strings.Replace(testConfig, "account_id: "+testAccount+"\n", "", 1),
 		"no zone":           strings.Replace(testConfig, "zone: example.com\n", "", 1),
 		"record off zone":   strings.Replace(testConfig, "name: send.example.com", "name: send.other.org", 1),
 		"empty":             "",
@@ -232,39 +238,77 @@ func TestRepoConfigIsValid(t *testing.T) {
 	}
 }
 
-// A fake cf whose tunnel and ingress persist in $STATE between runs.
-const statefulCF = `#!/bin/sh
-echo "cf $*" >> "$CALLS"
-case "$*" in
-  "zones list --name example.com") echo '[{"id":"zone1","name":"example.com","status":"active","account":{"id":"acct"}}]' ;;
-  "zero-trust organization get")
-    if [ -n "$ZT_OFF" ]; then echo "[9999] access.api.error.not_enabled: Access is not enabled" >&2; exit 1; fi
-    echo '{"name":"team"}' ;;
-  "tunnels list "*)
-    if [ -f "$STATE/tunnel" ]; then echo '[{"id":"tun-1","name":"portfolio","remote_config":true,"deleted_at":null},{"id":"gone","name":"portfolio","deleted_at":"2025-01-01T00:00:00Z"}]'; else echo '[]'; fi ;;
-  "tunnels create --body "*) touch "$STATE/tunnel"; echo '{"id":"tun-1","name":"portfolio","token":"SUPERSECRETTOKEN"}' ;;
-  "tunnels config get tun-1") if [ -f "$STATE/ingress" ]; then cat "$STATE/ingress"; else echo '{"config":null}'; fi ;;
-  "tunnels config update tun-1 --body "*) printf '%s' "$6" > "$STATE/ingress"; echo '{}' ;;
-  "dns records list --zone zone1 --per-page 1000")
-    echo '[{"id":"r1","type":"CNAME","name":"send.example.com","content":"send.mail.net","proxied":false},{"id":"r2","type":"TXT","name":"example.com","content":"\"v=spf1 -all\"","proxied":false},{"id":"r3","type":"TXT","name":"resend._domainkey.example.com","content":"p=MIGf","proxied":false}]' ;;
-  *) echo "unexpected: $*" >&2; exit 1 ;;
-esac
-`
+// cfAccount is a fake Cloudflare account that matches testConfig, whose tunnel and ingress persist between runs.
+type cfAccount struct {
+	*fakeCF
+	tunnel    bool
+	ingress   string // the tunnel's configuration result; "" is none yet
+	zeroTrust bool
+	writes    []string
+}
 
-func fakeCloudflare(t *testing.T) (calls string) {
+const liveDNS = `[{"id":"r1","type":"CNAME","name":"send.example.com","content":"send.mail.net","proxied":false},{"id":"r2","type":"TXT","name":"example.com","content":"\"v=spf1 -all\"","proxied":false},{"id":"r3","type":"TXT","name":"resend._domainkey.example.com","content":"p=MIGf","proxied":false}]`
+
+const testTunnelJSON = `{"id":"tun-1","name":"portfolio","remote_config":true,"deleted_at":null}`
+
+// fakeCloudflare is repo-less: a directory with cloudflare.yaml, CI off, and a fake API that grants every needed permission.
+func fakeCloudflare(t *testing.T) *cfAccount {
 	t.Helper()
-	dir, bin := t.TempDir(), t.TempDir()
-	os.MkdirAll(filepath.Join(dir, filepath.Dir(cloudflareFile)), 0o755)
-	os.WriteFile(filepath.Join(dir, cloudflareFile), []byte(testConfig), 0o644)
-	os.WriteFile(filepath.Join(bin, "cf"), []byte(statefulCF), 0o755)
-	t.Chdir(dir)
-	calls = filepath.Join(bin, "calls")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("CALLS", calls)
-	t.Setenv("STATE", bin)
-	t.Setenv("CI", "")
-	t.Setenv("ZT_OFF", "")
-	return calls
+	cfDir(t)
+	a := &cfAccount{fakeCF: newFakeCF(t), zeroTrust: true}
+	acct := "/accounts/" + testAccount
+	a.grant(append(slices.Clone(cloudflareApplyNeeds), smokeCloudflareNeeds...))
+	a.handle("GET /zones", func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("name") != "example.com" || q.Get("account.id") != testAccount {
+			t.Errorf("zone query = %s", r.URL.RawQuery)
+		}
+		a.reply(w, []cfZone{{ID: "zone1", Name: "example.com", Status: "active"}})
+	})
+	a.handle("GET "+acct+"/access/organizations", func(w http.ResponseWriter, r *http.Request) {
+		if !a.zeroTrust {
+			a.fail(w, 403, 9999, "access.api.error.not_enabled: Access is not enabled")
+			return
+		}
+		a.reply(w, map[string]string{"name": "team"})
+	})
+	a.handle("GET "+acct+"/cfd_tunnel", func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("name") != "portfolio" || q.Get("is_deleted") != "false" {
+			t.Errorf("tunnel query = %s", r.URL.RawQuery)
+		}
+		var list []json.RawMessage
+		if a.tunnel {
+			list = append(list, json.RawMessage(testTunnelJSON), json.RawMessage(`{"id":"gone","name":"portfolio","deleted_at":"2025-01-01T00:00:00Z"}`))
+		}
+		a.replyInfo(w, list, resultInfo{Page: 1, TotalPages: 1})
+	})
+	a.handle("POST "+acct+"/cfd_tunnel", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		a.writes = append(a.writes, "create "+string(body))
+		a.tunnel = true
+		a.reply(w, map[string]string{"id": "tun-1", "name": "portfolio", "token": "SUPERSECRETTOKEN"})
+	})
+	a.handle("GET "+acct+"/cfd_tunnel/tun-1/configurations", func(w http.ResponseWriter, r *http.Request) {
+		if a.ingress == "" {
+			a.reply(w, map[string]any{"config": nil})
+			return
+		}
+		a.reply(w, json.RawMessage(a.ingress))
+	})
+	a.handle("PUT "+acct+"/cfd_tunnel/tun-1/configurations", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		a.writes = append(a.writes, "put "+string(body))
+		a.ingress = string(body)
+		a.reply(w, map[string]any{})
+	})
+	a.handle("GET /zones/zone1/dns_records", func(w http.ResponseWriter, r *http.Request) {
+		a.replyInfo(w, json.RawMessage(liveDNS), resultInfo{Page: 1, TotalPages: 1})
+	})
+	return a
+}
+
+func (a *cfAccount) converge() {
+	a.tunnel = true
+	a.ingress = `{"config":{"ingress":[{"hostname":"*.example.com","service":"http://gateway:80"},{"service":"http_status:404"}]}}`
 }
 
 func captureStderr(t *testing.T, fn func()) string {
@@ -292,10 +336,13 @@ func captureStderr(t *testing.T, fn func()) string {
 }
 
 func TestCloudflareCheckExitsNonZeroOnAFail(t *testing.T) {
-	fakeCloudflare(t)
+	a := fakeCloudflare(t)
 	run := func() (string, error) {
 		var err error
-		out := captureStdout(t, func() { err = dispatch([]string{"cloudflare-check"}) })
+		giveToken(t, testToken)
+		var out string
+		stderr := captureStderr(t, func() { out = captureStdout(t, func() { err = dispatch([]string{"cloudflare-check"}) }) })
+		noToken(t, out, stderr)
 		return out, err
 	}
 
@@ -310,92 +357,138 @@ func TestCloudflareCheckExitsNonZeroOnAFail(t *testing.T) {
 	}
 
 	// Converged: exit 0.
-	os.WriteFile(os.Getenv("STATE")+"/tunnel", nil, 0o644)
-	os.WriteFile(os.Getenv("STATE")+"/ingress", []byte(`{"config":{"ingress":[{"hostname":"*.example.com","service":"http://gateway:80"},{"service":"http_status:404"}]}}`), 0o644)
+	a.converge()
 	if out, err := run(); err != nil {
 		t.Errorf("converged account: %v\n%s", err, out)
 	}
+	if strings.Contains(a.callList(), "POST") || strings.Contains(a.callList(), "PUT") || len(a.writes) > 0 {
+		t.Errorf("check wrote:\n%s", a.callList())
+	}
 
 	// Zero Trust disabled is a FAIL, and only that.
-	t.Setenv("ZT_OFF", "1")
+	a.zeroTrust = false
 	out, err = run()
 	if err == nil || strings.Count(out, "FAIL") != 1 || !strings.Contains(out, "FAIL  zero trust") {
 		t.Errorf("zero trust off: %v\n%s", err, out)
 	}
 }
 
+func TestCloudflareCheckNeedsOnlyReadPermissions(t *testing.T) {
+	a := fakeCloudflare(t)
+	a.grant(cloudflareCheckNeeds) // no Cloudflare Tunnel Write
+	giveToken(t, testToken)
+	var err error
+	captureStderr(t, func() { captureStdout(t, func() { err = dispatch([]string{"cloudflare-check"}) }) })
+	var code exitCode
+	if !errors.As(err, &code) || code != 1 {
+		t.Errorf("a read-only token: %v", err)
+	}
+	// ... while apply, which writes, refuses the same token before any account call.
+	a.writes = nil
+	giveToken(t, testToken)
+	stderr := captureStderr(t, func() { err = dispatch([]string{"cloudflare-apply", "-y"}) })
+	if err == nil || !strings.Contains(err.Error(), "Cloudflare Tunnel Write (account)") {
+		t.Errorf("apply with a read-only token: %v\n%s", err, stderr)
+	}
+}
+
 func TestCloudflareApplyCreatesTheTunnelThenConverges(t *testing.T) {
-	calls := fakeCloudflare(t)
+	a := fakeCloudflare(t)
 	var err error
 	stdout, stderr := "", ""
+	giveToken(t, testToken)
 	stderr = captureStderr(t, func() {
 		stdout = captureStdout(t, func() { err = dispatch([]string{"cloudflare-apply", "-y"}) })
 	})
 	if err != nil {
 		t.Fatalf("apply: %v\n%s", err, stderr)
 	}
-	log := readFile(t, calls)
-	create := strings.Index(log, `cf tunnels create --body {"config_src":"cloudflare","name":"portfolio"}`)
-	put := strings.Index(log, `cf tunnels config update tun-1 --body {"config":{"ingress":[{"hostname":"*.example.com","service":"http://gateway:80"},{"service":"http_status:404"}]}}`)
-	if create < 0 || put < 0 || create > put {
-		t.Errorf("want create then put-ingress:\n%s", log)
+	want := []string{
+		`create {"config_src":"cloudflare","name":"portfolio"}`,
+		`put {"config":{"ingress":[{"hostname":"*.example.com","service":"http://gateway:80"},{"service":"http_status:404"}]}}`,
 	}
-	if strings.Contains(log+stdout+stderr, "SUPERSECRETTOKEN") {
-		t.Errorf("the tunnel token leaked:\n%s\n%s\n%s", log, stdout, stderr)
+	if strings.Join(a.writes, "\n") != strings.Join(want, "\n") {
+		t.Errorf("writes:\n%s\nwant create then put-ingress:\n%s", strings.Join(a.writes, "\n"), strings.Join(want, "\n"))
 	}
-	for _, mutating := range []string{"dns records create", "dns records delete", "zero-trust access"} {
-		if strings.Contains(log, mutating) {
-			t.Errorf("apply ran %q:\n%s", mutating, log)
+	noToken(t, stdout, stderr, strings.Join(a.writes, "\n"))
+	if strings.Contains(a.callList()+stdout+stderr, "SUPERSECRETTOKEN") {
+		t.Errorf("the tunnel token leaked:\n%s\n%s\n%s", a.callList(), stdout, stderr)
+	}
+	for _, mutating := range []string{"POST /zones", "DELETE", "/access/apps"} {
+		if strings.Contains(a.callList(), mutating) {
+			t.Errorf("apply called %q:\n%s", mutating, a.callList())
 		}
 	}
 
 	// Second run: nothing differs, nothing is written.
-	os.Remove(calls)
+	a.writes = nil
+	giveToken(t, testToken)
 	stderr = captureStderr(t, func() { err = dispatch([]string{"cloudflare-apply", "-y"}) })
 	if err != nil {
 		t.Fatalf("second apply: %v\n%s", err, stderr)
 	}
-	if !strings.Contains(strings.ToLower(stderr), "nothing to change") {
-		t.Errorf("second run said:\n%s", stderr)
-	}
-	if log := readFile(t, calls); strings.Contains(log, "tunnels create") || strings.Contains(log, "config update") {
-		t.Errorf("second run wrote:\n%s", log)
+	if !strings.Contains(strings.ToLower(stderr), "nothing to change") || len(a.writes) > 0 {
+		t.Errorf("second run said:\n%s\nwrote %v", stderr, a.writes)
 	}
 }
 
 func TestCloudflareApplyAsksBeforeWriting(t *testing.T) {
-	calls := fakeCloudflare(t)
+	a := fakeCloudflare(t)
+	giveToken(t, testToken)
 	// No terminal in tests, so confirm refuses and nothing is written.
 	if err := dispatch([]string{"cloudflare-apply"}); err == nil {
 		t.Fatal("want a refusal without -y or a terminal")
 	}
-	if log := readFile(t, calls); strings.Contains(log, "tunnels create") || strings.Contains(log, "config update") {
-		t.Errorf("wrote without approval:\n%s", log)
+	if len(a.writes) > 0 {
+		t.Errorf("wrote without approval: %v", a.writes)
 	}
 }
 
 func TestCloudflareCommandsRefuseInCI(t *testing.T) {
-	calls := fakeCloudflare(t)
+	a := fakeCloudflare(t)
 	t.Setenv("CI", "true")
 	for _, c := range []string{"cloudflare-check", "cloudflare-apply"} {
+		giveToken(t, testToken)
 		if err := dispatch([]string{c, "-y"}); err == nil {
 			t.Errorf("%s ran in CI", c)
 		}
 	}
-	if _, err := os.Stat(calls); err == nil {
-		t.Errorf("cf ran in CI:\n%s", readFile(t, calls))
+	if a.callList() != "" {
+		t.Errorf("the API was called in CI:\n%s", a.callList())
 	}
 }
 
 func TestFoundationNeedsExactlyOneTunnel(t *testing.T) {
-	fakeCloudflare(t)
-	if _, err := cloudflareFoundation(); err == nil || !strings.Contains(err.Error(), "cloudflare-apply") {
+	a := fakeCloudflare(t)
+	c := newCFClient(testToken, mustConfig(t))
+	if _, err := cloudflareFoundation(c, c.cfg); err == nil || !strings.Contains(err.Error(), "cloudflare-apply") {
 		t.Errorf("no tunnel: %v", err)
 	}
-	os.WriteFile(os.Getenv("STATE")+"/tunnel", nil, 0o644)
-	f, err := cloudflareFoundation()
-	want := foundation{AccountID: "acct", ZoneID: "zone1", ZoneName: "example.com", TunnelID: "tun-1"}
+	a.tunnel = true
+	f, err := cloudflareFoundation(c, c.cfg)
+	want := foundation{AccountID: testAccount, ZoneID: "zone1", ZoneName: "example.com", TunnelID: "tun-1"}
 	if err != nil || f != want {
 		t.Errorf("foundation = %+v, %v", f, err)
+	}
+}
+
+func TestReadStatePagesThroughTheDNSRecords(t *testing.T) {
+	a := fakeCloudflare(t)
+	a.converge()
+	setVar(t, &pageSize, 2)
+	var all []json.RawMessage
+	json.Unmarshal([]byte(liveDNS), &all)
+	a.handle("GET /zones/zone1/dns_records", func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		lo, hi := (page-1)*2, min(page*2, len(all))
+		a.replyInfo(w, all[lo:hi], resultInfo{Page: page, PerPage: 2, TotalPages: 2, TotalCount: 3})
+	})
+	cfg := mustConfig(t)
+	st, err := readCloudflareState(newCFClient(testToken, cfg), cfg)
+	if err != nil || len(st.DNS) != 3 {
+		t.Fatalf("%d records, %v", len(st.DNS), err)
+	}
+	if f := failing(checkCloudflare(cfg, st)); len(f) > 0 {
+		t.Errorf("failing: %v", f)
 	}
 }

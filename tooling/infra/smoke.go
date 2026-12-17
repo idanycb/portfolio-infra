@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -52,7 +53,7 @@ type smoke struct {
 	once     sync.Once
 
 	// public path state: the IDs of what this run created, cleared once deleted
-	cf                     cfCLI
+	cf                     *cfClient
 	host                   string
 	zoneID                 string
 	accessID, accessSecret string // the service token's client ID and secret; the secret is never printed
@@ -63,7 +64,11 @@ func cmdSmoke(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	if err := requireCmd("kubectl", "ssh", "ssh-keygen", "oci", "cf"); err != nil {
+	if err := requireCmd("kubectl", "ssh", "ssh-keygen", "oci"); err != nil {
+		return err
+	}
+	c, err := askToken("smoke", smokeCloudflareNeeds)
+	if err != nil {
 		return err
 	}
 	wait := 600 * time.Second
@@ -74,7 +79,7 @@ func cmdSmoke(o opts) error {
 		}
 		wait = time.Duration(n) * time.Second
 	}
-	s := &smoke{o: o}
+	s := &smoke{o: o, cf: c}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -469,13 +474,16 @@ spec:
 
 // 4. public path
 
-// cfRow is the part of a cf list entry that stale cleanup needs.
-type cfRow struct{ ID, Name, Domain string }
+// smokeCloudflareNeeds are the Cloudflare permissions of the public path (DNS record, Access app,
+// service token) and of the connector check (tunnel connections).
+var smokeCloudflareNeeds = needs(permDNSRead, permDNSWrite, permTunnelRead,
+	permAppsRead, permAppsWrite, permSvcTokensRead, permSvcTokensWrite)
 
-func (s *smoke) rows(args ...string) ([]cfRow, error) {
-	var rows []cfRow
-	err := s.cf.decode(&rows, args...)
-	return rows, err
+// cfRow is the part of a list entry that stale cleanup needs.
+type cfRow struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Domain string `json:"domain"`
 }
 
 // deletePublicResources removes DNS first, so the hostname stops resolving, then the Access app and its token.
@@ -483,16 +491,16 @@ func (s *smoke) deletePublicResources() error {
 	var errs []error
 	for _, d := range []struct {
 		id   *string
-		args []string
+		path string
 	}{
-		{&s.dnsID, []string{"dns", "records", "delete", s.dnsID, "--zone", s.zoneID, "--force"}},
-		{&s.appID, []string{"zero-trust", "access", "applications", "delete", s.appID, "--force"}},
-		{&s.tokenID, []string{"zero-trust", "access", "service-tokens", "delete", s.tokenID, "--force"}},
+		{&s.dnsID, "/zones/" + s.zoneID + "/dns_records/" + s.dnsID},
+		{&s.appID, s.cf.account("/access/apps/" + s.appID)},
+		{&s.tokenID, s.cf.account("/access/service_tokens/" + s.tokenID)},
 	} {
 		if *d.id == "" {
 			continue
 		}
-		if _, err := s.cf.run(d.args...); err != nil {
+		if err := s.cf.delete(d.path); err != nil {
 			errs = append(errs, err)
 		} else {
 			*d.id = ""
@@ -507,33 +515,33 @@ func (s *smoke) deletePublicResources() error {
 
 // removeStalePublicResources deletes leftovers of an interrupted run, which would keep the hostname public.
 func (s *smoke) removeStalePublicResources() error {
-	records, err := s.rows("dns", "records", "list", "--zone", s.zoneID, "--name", s.host)
+	records, err := listAll[cfRow](s.cf, "/zones/"+s.zoneID+"/dns_records", url.Values{"name": {s.host}})
 	if err != nil {
 		return err
 	}
-	apps, err := s.rows("zero-trust", "access", "applications", "list", "--per-page", "100")
+	apps, err := listAll[cfRow](s.cf, s.cf.account("/access/apps"), nil)
 	if err != nil {
 		return err
 	}
-	tokens, err := s.rows("zero-trust", "access", "service-tokens", "list", "--per-page", "100")
+	tokens, err := listAll[cfRow](s.cf, s.cf.account("/access/service_tokens"), nil)
 	if err != nil {
 		return err
 	}
 	for _, r := range records {
-		if _, err := s.cf.run("dns", "records", "delete", r.ID, "--zone", s.zoneID, "--force"); err != nil {
+		if err := s.cf.delete("/zones/" + s.zoneID + "/dns_records/" + r.ID); err != nil {
 			return err
 		}
 	}
 	for _, a := range apps {
 		if a.Domain == s.host {
-			if _, err := s.cf.run("zero-trust", "access", "applications", "delete", a.ID, "--force"); err != nil {
+			if err := s.cf.delete(s.cf.account("/access/apps/" + a.ID)); err != nil {
 				return err
 			}
 		}
 	}
 	for _, t := range tokens {
 		if t.Name == smokeName {
-			if _, err := s.cf.run("zero-trust", "access", "service-tokens", "delete", t.ID, "--force"); err != nil {
+			if err := s.cf.delete(s.cf.account("/access/service_tokens/" + t.ID)); err != nil {
 				return err
 			}
 		}
@@ -542,11 +550,11 @@ func (s *smoke) removeStalePublicResources() error {
 }
 
 func (s *smoke) publicSetup() result {
-	f, err := cloudflareFoundation()
+	f, err := cloudflareFoundation(s.cf, s.cf.cfg)
 	if err != nil {
-		return errLines("could not look up the zone and tunnel from cloudflare/cloudflare.yaml (cf auth login? infra cloudflare-apply?):", err)
+		return errLines("could not look up the zone and tunnel from cloudflare/cloudflare.yaml (infra cloudflare-apply?):", err)
 	}
-	s.cf, s.zoneID = cfCLI{accountID: f.AccountID}, f.ZoneID
+	s.zoneID = f.ZoneID
 	s.host = "echo-smoke." + f.ZoneName
 	route, _ := os.ReadFile(filepath.Join(k8sDir, "workloads", "echo", "httproute.yaml"))
 	if !hasLine(string(route), "    - "+s.host) {
@@ -563,40 +571,35 @@ func (s *smoke) publicSetup() result {
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
 	}
-	if err := s.cf.decode(&token, "zero-trust", "access", "service-tokens", "create", "--body", jsonString(map[string]string{"name": smokeName, "duration": "2h"})); err != nil {
+	if err := s.cf.do(http.MethodPost, s.cf.account("/access/service_tokens"), nil, map[string]string{"name": smokeName, "duration": "2h"}, &token); err != nil {
 		return errLines("creating the service token failed:", err)
 	}
 	s.tokenID, s.accessID, s.accessSecret = token.ID, token.ClientID, token.ClientSecret
 	if s.tokenID == "" || s.accessID == "" || s.accessSecret == "" {
-		return fail("cf returned a service token without id, client_id or client_secret")
+		return fail("Cloudflare returned a service token without id, client_id or client_secret")
 	}
 
 	// Access first, so the hostname is never reachable without it.
 	var app struct{ ID string }
-	if err := s.cf.decode(&app, "zero-trust", "access", "applications", "create", "--body", jsonString(map[string]any{
+	if err := s.cf.do(http.MethodPost, s.cf.account("/access/apps"), nil, map[string]any{
 		"name": smokeName, "type": "self_hosted", "domain": s.host, "session_duration": "30m",
 		"policies": []any{map[string]any{
 			"name": "smoke service token", "decision": "non_identity",
 			"include": []any{map[string]any{"service_token": map[string]string{"token_id": s.tokenID}}},
 		}},
-	})); err != nil {
+	}, &app); err != nil {
 		return errLines("creating the Access app failed:", err)
 	}
 	s.appID = app.ID
 
 	var record struct{ ID string }
-	if err := s.cf.decode(&record, "dns", "records", "create", "--zone", s.zoneID, "--body", jsonString(map[string]any{
+	if err := s.cf.do(http.MethodPost, "/zones/"+s.zoneID+"/dns_records", nil, map[string]any{
 		"type": "CNAME", "name": s.host, "content": f.tunnelCNAME(), "proxied": true, "ttl": 1, "comment": "temporary: infra smoke",
-	})); err != nil {
+	}, &record); err != nil {
 		return errLines("creating the DNS record failed:", err)
 	}
 	s.dnsID = record.ID
 	return pass()
-}
-
-func jsonString(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
 }
 
 // cloudflareResolver resolves through 1.1.1.1, which sees a new record in a Cloudflare zone within
@@ -684,14 +687,14 @@ func (s *smoke) tunnelConnectors() result {
 	if err != nil {
 		return errLines("the network stack has no NAT gateway IP to compare with:", err)
 	}
-	f, err := cloudflareFoundation()
+	t, err := findTunnel(s.cf, s.cf.cfg.Tunnel.Name)
 	if err != nil {
-		return errLines("could not look up the tunnel from cloudflare/cloudflare.yaml (cf auth login?):", err)
+		return errLines("could not look up the tunnel from cloudflare/cloudflare.yaml:", err)
 	}
-	return connectorsFromNAT(cfCLI{accountID: f.AccountID}, f.TunnelID, natIP)
+	return connectorsFromNAT(s.cf, t.ID, natIP)
 }
 
-// cfConnector is the part of an entry of `cf tunnels connections list` this check reads: the
+// cfConnector is the part of an entry of GET cfd_tunnel/{id}/connections this check reads: the
 // API's connector with its connections, each carrying the connector's client id and public IP.
 type cfConnector struct {
 	Conns []struct {
@@ -700,9 +703,9 @@ type cfConnector struct {
 	} `json:"conns"`
 }
 
-func connectorsFromNAT(cf cfCLI, tunnelID, natIP string) result {
+func connectorsFromNAT(c *cfClient, tunnelID, natIP string) result {
 	var connectors []cfConnector
-	if err := cf.decode(&connectors, "tunnels", "connections", "list", "--tunnel-id", tunnelID); err != nil {
+	if err := c.get(c.account("/cfd_tunnel/"+tunnelID+"/connections"), nil, &connectors); err != nil {
 		return errLines("could not list the tunnel's connections:", err)
 	}
 	want, err := netip.ParseAddr(natIP)

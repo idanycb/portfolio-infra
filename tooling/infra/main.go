@@ -35,9 +35,9 @@ func init() {
 		{"bootstrap", "[-y]", "Validate, plan and apply the bootstrap stack, then set up CI and rotate its credentials", cmdBootstrap},
 		{"setup-ci", "[-y]", "Create or verify the GitHub environment and sync the OCI variables", cmdSetupCI},
 		{"rotate-secret", "[-y]", "Create or rotate the OCI credentials CI signs in with", cmdRotateSecret},
-		{"cloudflare-check", "", "Compare cloudflare/cloudflare.yaml with the live Cloudflare account (read-only, uses cf)", cmdCloudflareCheck},
-		{"cloudflare-apply", "[-y]", "Create the tunnel and set its ingress from cloudflare/cloudflare.yaml (asks first unless -y, uses cf)", cmdCloudflareApply},
-		{"cloudflare-token", "[-y]", "Read a dashboard-created tunnel-only Cloudflare API token (hidden prompt or stdin), check it, store it as a new version in OCI Vault", cmdCloudflareToken},
+		{"cloudflare-check", "", "Compare cloudflare/cloudflare.yaml with the live Cloudflare account (read-only; asks for a per-run API token)", cmdCloudflareCheck},
+		{"cloudflare-apply", "[-y]", "Create the tunnel and set its ingress from cloudflare/cloudflare.yaml (asks first unless -y; asks for a per-run API token)", cmdCloudflareApply},
+		{"cloudflare-token", "[-y]", "Read a dashboard-created tunnel-only Cloudflare API token (hidden prompt or stdin), check it, store it as a new version in OCI Vault (the one token that persists, in Vault)", cmdCloudflareToken},
 		{"functions-push", "", "Build the two function images for arm64 and push them to OCIR; prints the digest references for the tunnel-token stack", cmdFunctionsPush},
 		{"tunnel-rotate", "[-y]", "Rotate the tunnel token in OCI Vault now and wait for the outcome", cmdTunnelRotate},
 		{"tunnel", "", "Open a Bastion port forward to the private Kubernetes API and keep it up until Ctrl-C", cmdTunnel},
@@ -47,7 +47,7 @@ func init() {
 		{"infisical-jwt-check", "", "Prove ESO's keyless Infisical login end to end: keys, token claims, login, refusals", cmdInfisicalJWTCheck},
 		{"nodes", "", "Show the node pool's image, the newest OKE node image and each node's state (through the Bastion tunnel)", cmdNodes},
 		{"nodes-update", "[-y]", "Roll the worker nodes onto the newest OKE node image, one at a time by boot volume replacement", cmdNodesUpdate},
-		{"smoke", "", "Milestone 1 checks against the live cluster, tunnel and exposure test (needs the cf login and a cluster-bootstrap that bound the identity)", cmdSmoke},
+		{"smoke", "", "Milestone 1 checks against the live cluster, tunnel and exposure test (asks for a per-run Cloudflare API token; needs a cluster-bootstrap that bound the identity)", cmdSmoke},
 		{"k8s-validate", "", "Render kubernetes/ offline, then kubeconform, yamllint and policy checks (no cluster)", cmdK8sValidate},
 	}
 }

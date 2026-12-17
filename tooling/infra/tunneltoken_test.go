@@ -3,10 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,6 +87,8 @@ func tunnelRepo(t *testing.T) (calls, state string) {
 	for name, body := range map[string]string{"oci": fakeTunnelOCI, "terraform": fakeTunnelTerraform} {
 		os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755)
 	}
+	os.MkdirAll("cloudflare", 0o755)
+	os.WriteFile(cloudflareFile, []byte(testConfig), 0o644)
 	state = t.TempDir()
 	t.Setenv("STATE", state)
 	t.Setenv("NOSTACK", "")
@@ -97,10 +96,6 @@ func tunnelRepo(t *testing.T) (calls, state string) {
 	setVar(t, &rotateGrace, 150*time.Millisecond)
 	setVar(t, &rotateTimeout, 2*time.Second)
 	return calls, state
-}
-
-func stubFoundation() (foundation, error) {
-	return foundation{AccountID: "acct", ZoneID: "zone1", ZoneName: "example.com", TunnelID: "tun-1"}, nil
 }
 
 // puts returns what the fake oci received on stdin for the n-th secret write.
@@ -124,44 +119,38 @@ func put(t *testing.T, state string, n string) (secretID string, content string)
 	return body.SecretID, string(raw)
 }
 
-// cfAPI fakes the Cloudflare API. verify is the status the token reports; tunnelCode is the tunnel GET's status.
-func cfAPI(t *testing.T, verify string, tunnelCode int) (hits *[]string) {
+// tunnelAPI fakes the Cloudflare API for cloudflare-token: a tunnel-only token, which cannot read its own policy.
+// verify is the status the token reports; tunnelCode is the tunnel list's HTTP status (200 lists the tunnel).
+func tunnelAPI(t *testing.T, verify string, tunnelCode int) *fakeCF {
 	t.Helper()
-	hits = &[]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*hits = append(*hits, r.URL.Path+" "+r.Header.Get("Authorization"))
-		switch r.URL.Path {
-		case "/client/v4/accounts/acct/tokens/verify":
-			fmt.Fprintf(w, `{"success":true,"result":{"id":"x","status":%q}}`, verify)
-		case "/client/v4/accounts/acct/cfd_tunnel/tun-1":
-			w.WriteHeader(tunnelCode)
-			fmt.Fprint(w, `{"success":true,"result":{"id":"tun-1"}}`)
-		default:
-			w.WriteHeader(404)
+	f := newFakeCF(t)
+	f.verifyOnly = verify
+	f.handle("GET /accounts/"+testAccount+"/cfd_tunnel", func(w http.ResponseWriter, r *http.Request) {
+		if tunnelCode != 200 {
+			f.fail(w, tunnelCode, 10000, "Authentication error")
+			return
 		}
-	}))
-	t.Cleanup(srv.Close)
-	setVar(t, &cloudflareAPI, srv.URL)
-	return hits
+		f.reply(w, []json.RawMessage{json.RawMessage(testTunnelJSON)})
+	})
+	return f
 }
-
-func giveToken(t *testing.T, s string) { setVar(t, &tokenInput, io.Reader(strings.NewReader(s))) }
 
 func TestCloudflareTokenChecksThenStoresTheTokenReadFromStdin(t *testing.T) {
 	calls, state := tunnelRepo(t)
-	hits := cfAPI(t, "active", 200)
+	f := tunnelAPI(t, "active", 200)
 	giveToken(t, "  cfut_SECRETVALUE\n")
 	var err error
-	out := captureStderr(t, func() { err = cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation) })
+	out := captureStderr(t, func() { err = cloudflareToken(opts{cloud: "oci", yes: true}) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(*hits) != 2 || (*hits)[0] != "/client/v4/accounts/acct/tokens/verify Bearer cfut_SECRETVALUE" || !strings.HasPrefix((*hits)[1], "/client/v4/accounts/acct/cfd_tunnel/tun-1 Bearer cfut_SECRETVALUE") {
-		t.Errorf("hits = %v", *hits)
+	// The same token verifies, finds the tunnel and is stored. It is never asked to read its own policy.
+	if got := f.callList(); strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "GET /accounts/"+testAccount+"/tokens/verify\nGET /accounts/"+testAccount+"/cfd_tunnel?") || len(f.auths) != 1 || !f.auths["Bearer cfut_SECRETVALUE"] {
+		t.Errorf("calls:\n%s\nauths %v", got, f.auths)
 	}
 	secretID, content := put(t, state, "1")
 	var got apiTokenSecret
-	if err := json.Unmarshal([]byte(content), &got); err != nil || got != (apiTokenSecret{AccountID: "acct", TunnelID: "tun-1", APIToken: "cfut_SECRETVALUE"}) || secretID != apiSecretID {
+	if err := json.Unmarshal([]byte(content), &got); err != nil || got != (apiTokenSecret{AccountID: testAccount, TunnelID: "tun-1", APIToken: "cfut_SECRETVALUE"}) || secretID != apiSecretID {
 		t.Errorf("secret %s = %q (%v)", secretID, content, err)
 	}
 	log := readFile(t, calls)
@@ -181,14 +170,14 @@ func TestCloudflareTokenRejectsABadTokenBeforeWriting(t *testing.T) {
 	}{
 		"empty":      {"  \n", "active", 200, "no token"},
 		"not active": {"cfut_SECRETVALUE", "expired", 200, "not active"},
-		"tunnel 403": {"cfut_SECRETVALUE", "active", 403, "403"},
+		"tunnel 403": {"cfut_SECRETVALUE", "active", 403, "Cloudflare Tunnel Read"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, state := tunnelRepo(t)
-			cfAPI(t, tc.verify, tc.code)
+			tunnelAPI(t, tc.verify, tc.code)
 			giveToken(t, tc.input)
 			var err error
-			out := captureStderr(t, func() { err = cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation) })
+			out := captureStderr(t, func() { err = cloudflareToken(opts{cloud: "oci", yes: true}) })
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -204,15 +193,15 @@ func TestCloudflareTokenRejectsABadTokenBeforeWriting(t *testing.T) {
 
 func TestCloudflareTokenNeedsTheStackFirstAndAsksBeforeWriting(t *testing.T) {
 	calls, state := tunnelRepo(t)
-	cfAPI(t, "active", 200)
+	tunnelAPI(t, "active", 200)
 	t.Setenv("NOSTACK", "1")
 	giveToken(t, "cfut_SECRETVALUE")
-	if err := cloudflareToken(opts{cloud: "oci", yes: true}, stubFoundation); err == nil || !strings.Contains(err.Error(), "tunnel-token") {
+	if err := cloudflareToken(opts{cloud: "oci", yes: true}); err == nil || !strings.Contains(err.Error(), "tunnel-token") {
 		t.Errorf("no stack: %v", err)
 	}
 	t.Setenv("NOSTACK", "")
 	giveToken(t, "cfut_SECRETVALUE")
-	if err := cloudflareToken(opts{cloud: "oci"}, stubFoundation); err == nil {
+	if err := cloudflareToken(opts{cloud: "oci"}); err == nil {
 		t.Fatal("want a refusal without -y or a terminal")
 	}
 	if _, err := os.Stat(filepath.Join(state, "put-1")); err == nil {

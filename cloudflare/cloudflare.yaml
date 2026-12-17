@@ -5,6 +5,11 @@
 #
 # Not here: an app's CNAME to the tunnel. The check accepts those CNAMEs and
 # flags any other record that is not declared below.
+#
+# Cloudflare is reached with a per-run account-owned API token that each command
+# asks for; nothing Cloudflare persists on the laptop. account_id is the account
+# the token must belong to.
+account_id: f58c59cbdc3bb580dd7706040b1381d6
 zone: danycb.com
 
 tunnel:

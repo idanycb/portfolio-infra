@@ -3,12 +3,13 @@ package main
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,15 +19,16 @@ import (
 // cloudflare/cloudflare.yaml declares what the laptop owns in Cloudflare: the tunnel, its
 // ingress and the DNS records that are not an app's. cloudflare-check compares
 // it with the live account, cloudflare-apply reconciles the tunnel. Everything
-// goes through the logged-in cf CLI, so no API token is involved.
+// goes through the Cloudflare API with a per-run token (see cfapi.go).
 
 const cloudflareFile = "cloudflare/cloudflare.yaml"
 
-// cfConfig is cloudflare/cloudflare.yaml. The account ID is derived from the zone.
+// cfConfig is cloudflare/cloudflare.yaml.
 type cfConfig struct {
-	Zone   string      `yaml:"zone"`
-	Tunnel tunnelSpec  `yaml:"tunnel"`
-	DNS    []dnsRecord `yaml:"dns"` // records that are not an app's (mail etc.)
+	AccountID string      `yaml:"account_id"` // 32 hex characters
+	Zone      string      `yaml:"zone"`
+	Tunnel    tunnelSpec  `yaml:"tunnel"`
+	DNS       []dnsRecord `yaml:"dns"` // records that are not an app's (mail etc.)
 }
 
 type tunnelSpec struct {
@@ -73,7 +75,12 @@ func parseCloudflareConfig(data []byte) (cfConfig, error) {
 	return cfg, cfg.validate()
 }
 
+var accountIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 func (c cfConfig) validate() error {
+	if !accountIDPattern.MatchString(c.AccountID) {
+		return errors.New("account_id is required: the account's 32-character hex ID (dashboard URL or the account's Overview page)")
+	}
 	if c.Zone == "" {
 		return errors.New("zone is required")
 	}
@@ -112,11 +119,11 @@ func (c cfConfig) validate() error {
 // Observed state, read once at the boundary.
 
 type cfState struct {
-	ZoneID, AccountID, ZoneStatus string
-	ZeroTrust                     bool       // false when cf reports access.api.error.not_enabled
-	Tunnels                       []cfTunnel // non-deleted cfd_tunnels with the configured name
-	Ingress                       []ingressRule
-	DNS                           []liveRecord
+	ZoneID, ZoneStatus string
+	ZeroTrust          bool       // false when the API reports access.api.error.not_enabled
+	Tunnels            []cfTunnel // non-deleted cfd_tunnels with the configured name
+	Ingress            []ingressRule
+	DNS                []liveRecord
 }
 
 type cfTunnel struct {
@@ -127,7 +134,7 @@ type cfTunnel struct {
 	DeletedAt    *string `json:"deleted_at"`
 }
 
-// remote is false only when cf says the tunnel is configured locally.
+// remote is false only when Cloudflare says the tunnel is configured locally.
 func (t cfTunnel) remote() bool {
 	if t.ConfigSrc != "" {
 		return t.ConfigSrc == "cloudflare"
@@ -156,73 +163,41 @@ type foundation struct {
 
 func (f foundation) tunnelCNAME() string { return f.TunnelID + ".cfargotunnel.com" }
 
-// cloudflareFoundation looks up the zone, its account and the one tunnel named in cloudflare/cloudflare.yaml.
-func cloudflareFoundation() (foundation, error) {
-	cfg, err := loadCloudflareConfig()
+// cloudflareFoundation looks up the zone and the one tunnel named in cloudflare/cloudflare.yaml.
+func cloudflareFoundation(c *cfClient, cfg cfConfig) (foundation, error) {
+	z, err := c.zone(cfg.Zone)
 	if err != nil {
 		return foundation{}, err
 	}
-	z, err := lookupZone(cfCLI{}, cfg.Zone)
+	t, err := findTunnel(c, cfg.Tunnel.Name)
 	if err != nil {
 		return foundation{}, err
 	}
-	tunnels, err := listTunnels(cfCLI{accountID: z.Account.ID}, cfg.Tunnel.Name)
+	return foundation{AccountID: c.accountID, ZoneID: z.ID, ZoneName: z.Name, TunnelID: t.ID}, nil
+}
+
+// zone looks up a zone of the account by name, once per client.
+func (c *cfClient) zone(name string) (cfZone, error) {
+	if z, ok := c.zones[strings.ToLower(name)]; ok {
+		return z, nil
+	}
+	zones, err := listAll[cfZone](c, "/zones", url.Values{"name": {name}, "account.id": {c.accountID}})
 	if err != nil {
-		return foundation{}, err
-	}
-	if len(tunnels) != 1 {
-		return foundation{}, fmt.Errorf("want exactly one tunnel named %q in the account, found %d; run infra cloudflare-apply", cfg.Tunnel.Name, len(tunnels))
-	}
-	return foundation{AccountID: z.Account.ID, ZoneID: z.ID, ZoneName: z.Name, TunnelID: tunnels[0].ID}, nil
-}
-
-// cfCLI runs the logged-in cf CLI. An empty accountID is for account-independent calls such as the zone lookup.
-type cfCLI struct{ accountID string }
-
-func (c cfCLI) run(args ...string) (string, error) {
-	cmd := exec.Command("cf", args...)
-	cmd.Env = append(os.Environ(), "CF_QUIET=1")
-	if c.accountID != "" {
-		cmd.Env = append(cmd.Env, "CLOUDFLARE_ACCOUNT_ID="+c.accountID)
-	}
-	return output(cmd)
-}
-
-// cf prints the API's result field as JSON; list endpoints may still wrap it.
-func (c cfCLI) decode(into any, args ...string) error {
-	out, err := c.run(args...)
-	if err != nil {
-		return err
-	}
-	data := []byte(out)
-	var wrapped struct {
-		Result json.RawMessage `json:"result"`
-	}
-	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && json.Unmarshal(data, &wrapped) == nil && len(wrapped.Result) > 0 {
-		data = wrapped.Result
-	}
-	if err := json.Unmarshal(data, into); err != nil {
-		return fmt.Errorf("unexpected output from cf %s: %w", strings.Join(args[:min(3, len(args))], " "), err)
-	}
-	return nil
-}
-
-func lookupZone(cf cfCLI, name string) (cfZone, error) {
-	var zones []cfZone
-	if err := cf.decode(&zones, "zones", "list", "--name", name); err != nil {
-		return cfZone{}, fmt.Errorf("look up zone %s (cf auth login?): %w", name, err)
+		return cfZone{}, fmt.Errorf("look up zone %s: %w", name, err)
 	}
 	for _, z := range zones {
 		if strings.EqualFold(z.Name, name) {
+			c.zones[strings.ToLower(name)] = z
 			return z, nil
 		}
 	}
-	return cfZone{}, fmt.Errorf("zone %s is not visible to the cf login", name)
+	return cfZone{}, fmt.Errorf("zone %s is not visible to the token in account %s (is it the account in cloudflare.yaml, and does the token cover the zone?)", name, c.accountID)
 }
 
-func listTunnels(cf cfCLI, name string) ([]cfTunnel, error) {
-	var all []cfTunnel
-	if err := cf.decode(&all, "tunnels", "list", "--name", name, "--is-deleted=false", "--tun-types", "cfd_tunnel"); err != nil {
+// listTunnels lists the account's non-deleted tunnels with this name.
+func (c *cfClient) listTunnels(name string) ([]cfTunnel, error) {
+	all, err := listAll[cfTunnel](c, c.account("/cfd_tunnel"), url.Values{"name": {name}, "is_deleted": {"false"}})
+	if err != nil {
 		return nil, fmt.Errorf("list tunnels: %w", err)
 	}
 	var out []cfTunnel
@@ -234,22 +209,34 @@ func listTunnels(cf cfCLI, name string) ([]cfTunnel, error) {
 	return out, nil
 }
 
-func readCloudflareState(cfg cfConfig) (cfState, error) {
+// findTunnel returns the one tunnel with this name.
+func findTunnel(c *cfClient, name string) (cfTunnel, error) {
+	tunnels, err := c.listTunnels(name)
+	if err != nil {
+		return cfTunnel{}, err
+	}
+	if len(tunnels) != 1 {
+		return cfTunnel{}, fmt.Errorf("want exactly one tunnel named %q in the account, found %d; run infra cloudflare-apply", name, len(tunnels))
+	}
+	return tunnels[0], nil
+}
+
+func readCloudflareState(c *cfClient, cfg cfConfig) (cfState, error) {
 	var st cfState
-	z, err := lookupZone(cfCLI{}, cfg.Zone)
+	z, err := c.zone(cfg.Zone)
 	if err != nil {
 		return st, err
 	}
-	st.ZoneID, st.AccountID, st.ZoneStatus = z.ID, z.Account.ID, z.Status
-	cf := cfCLI{accountID: st.AccountID}
+	st.ZoneID, st.ZoneStatus = z.ID, z.Status
 
-	if _, err := cf.run("zero-trust", "organization", "get"); err == nil {
+	// Zero Trust is "enabled" once the account has an Access organization.
+	if err := c.get(c.account("/access/organizations"), nil, nil); err == nil {
 		st.ZeroTrust = true
-	} else if !strings.Contains(err.Error(), "access.api.error.not_enabled") {
+	} else if !hasMessage(err, "access.api.error.not_enabled") {
 		return st, fmt.Errorf("read the Zero Trust organization: %w", err)
 	}
 
-	if st.Tunnels, err = listTunnels(cf, cfg.Tunnel.Name); err != nil {
+	if st.Tunnels, err = c.listTunnels(cfg.Tunnel.Name); err != nil {
 		return st, err
 	}
 	if len(st.Tunnels) == 1 && st.Tunnels[0].remote() {
@@ -258,13 +245,13 @@ func readCloudflareState(cfg cfConfig) (cfState, error) {
 				Ingress []ingressRule `json:"ingress"`
 			} `json:"config"`
 		}
-		if err := cf.decode(&conf, "tunnels", "config", "get", st.Tunnels[0].ID); err != nil {
+		if err := c.get(c.account("/cfd_tunnel/"+st.Tunnels[0].ID+"/configurations"), nil, &conf); err != nil {
 			return st, fmt.Errorf("read the tunnel's ingress: %w", err)
 		}
 		st.Ingress = conf.Config.Ingress
 	}
 
-	if err := cf.decode(&st.DNS, "dns", "records", "list", "--zone", st.ZoneID, "--per-page", "1000"); err != nil {
+	if st.DNS, err = listAll[liveRecord](c, "/zones/"+st.ZoneID+"/dns_records", nil); err != nil {
 		return st, fmt.Errorf("list DNS records: %w", err)
 	}
 	return st, nil
@@ -433,7 +420,8 @@ func checkDNS(cfg cfConfig, st cfState) result {
 			apps = append(apps, strings.ToLower(r.Name))
 		default:
 			lines = append(lines, "unexpected: "+r.dnsRecord.String(),
-				fmt.Sprintf("    cf dns records delete %s --zone %s --force", r.ID, cfg.Zone))
+				fmt.Sprintf("    delete record %s in the dashboard (%s > DNS > Records), or: curl -X DELETE -H \"Authorization: Bearer $TOKEN\" %s/client/v4/zones/%s/dns_records/%s",
+					r.ID, cfg.Zone, cloudflareOrigin, st.ZoneID, r.ID))
 		}
 	}
 
@@ -490,11 +478,10 @@ func planCloudflare(cfg cfConfig, st cfState) ([]cfAction, error) {
 		}
 		return []cfAction{{putIngress, "put the ingress on tunnel " + t.ID, ingressDiff(cfg.Tunnel.Ingress, st.Ingress)}}, nil
 	}
-	return nil, fmt.Errorf("%d tunnels are named %s; delete the extras first (cf tunnels list --name %s --is-deleted=false)", len(st.Tunnels), cfg.Tunnel.Name, cfg.Tunnel.Name)
+	return nil, fmt.Errorf("%d tunnels are named %s; delete the extras first (Zero Trust dashboard > Networks > Tunnels)", len(st.Tunnels), cfg.Tunnel.Name)
 }
 
-func executeCloudflare(cfg cfConfig, st cfState, actions []cfAction) error {
-	cf := cfCLI{accountID: st.AccountID}
+func executeCloudflare(c *cfClient, cfg cfConfig, st cfState, actions []cfAction) error {
 	tunnelID := ""
 	if len(st.Tunnels) == 1 {
 		tunnelID = st.Tunnels[0].ID
@@ -502,21 +489,21 @@ func executeCloudflare(cfg cfConfig, st cfState, actions []cfAction) error {
 	for _, a := range actions {
 		switch a.Kind {
 		case createTunnel:
-			body, _ := json.Marshal(map[string]string{"name": cfg.Tunnel.Name, "config_src": "cloudflare"})
+			// The result also carries the tunnel's token, which is deliberately not decoded.
 			var created struct {
 				ID string `json:"id"`
 			}
-			if err := cf.decode(&created, "tunnels", "create", "--body", string(body)); err != nil {
+			if err := c.do(http.MethodPost, c.account("/cfd_tunnel"), nil, map[string]string{"name": cfg.Tunnel.Name, "config_src": "cloudflare"}, &created); err != nil {
 				return fmt.Errorf("create tunnel: %w", err)
 			}
 			if created.ID == "" {
-				return errors.New("cf returned no tunnel id; check: cf tunnels list --name " + cfg.Tunnel.Name)
+				return errors.New("Cloudflare returned no tunnel id; check the Zero Trust dashboard > Networks > Tunnels for " + cfg.Tunnel.Name)
 			}
 			tunnelID = created.ID
 			okf("Created tunnel %s (%s).", cfg.Tunnel.Name, tunnelID)
 		case putIngress:
-			body, _ := json.Marshal(map[string]any{"config": map[string]any{"ingress": cfg.Tunnel.Ingress}})
-			if _, err := cf.run("tunnels", "config", "update", tunnelID, "--body", string(body)); err != nil {
+			body := map[string]any{"config": map[string]any{"ingress": cfg.Tunnel.Ingress}}
+			if err := c.do(http.MethodPut, c.account("/cfd_tunnel/"+tunnelID+"/configurations"), nil, body, nil); err != nil {
 				return fmt.Errorf("put the ingress: %w", err)
 			}
 			okf("Ingress set on tunnel %s.", tunnelID)
@@ -527,25 +514,22 @@ func executeCloudflare(cfg cfConfig, st cfState, actions []cfAction) error {
 
 // Commands.
 
-func laptopOnly() error {
-	if inCI() {
-		return errors.New("refusing to run in CI: Cloudflare is managed from the laptop with the logged-in cf CLI")
-	}
-	return requireCmd("cf")
-}
+// What each command needs from its token. DNS Read and the rest are zone-scoped to cloudflare.yaml's zone.
+var (
+	cloudflareCheckNeeds = needs(permZoneRead, permZeroTrustRead, permTunnelRead, permDNSRead)
+	cloudflareApplyNeeds = append(slices.Clone(cloudflareCheckNeeds), need{perm: permTunnelWrite})
+)
 
 func cmdCloudflareCheck(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	if err := laptopOnly(); err != nil {
-		return err
-	}
-	cfg, err := loadCloudflareConfig()
+	c, err := askToken("cloudflare-check", cloudflareCheckNeeds)
 	if err != nil {
 		return err
 	}
-	st, err := readCloudflareState(cfg)
+	cfg := c.cfg
+	st, err := readCloudflareState(c, cfg)
 	if err != nil {
 		return err
 	}
@@ -570,14 +554,12 @@ func cmdCloudflareApply(o opts) error {
 	if err := noArgs(o); err != nil {
 		return err
 	}
-	if err := laptopOnly(); err != nil {
-		return err
-	}
-	cfg, err := loadCloudflareConfig()
+	c, err := askToken("cloudflare-apply", cloudflareApplyNeeds)
 	if err != nil {
 		return err
 	}
-	st, err := readCloudflareState(cfg)
+	cfg := c.cfg
+	st, err := readCloudflareState(c, cfg)
 	if err != nil {
 		return err
 	}
@@ -599,11 +581,11 @@ func cmdCloudflareApply(o opts) error {
 	if err := confirm("apply", "Apply the plan above?", o.yes); err != nil {
 		return err
 	}
-	if err := executeCloudflare(cfg, st, actions); err != nil {
+	if err := executeCloudflare(c, cfg, st, actions); err != nil {
 		return err
 	}
 
-	st, err = readCloudflareState(cfg)
+	st, err = readCloudflareState(c, cfg)
 	if err != nil {
 		return err
 	}
