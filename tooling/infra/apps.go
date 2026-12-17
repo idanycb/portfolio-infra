@@ -222,12 +222,13 @@ func (c catalog) find(name string) (app, error) {
 	return app{}, fmt.Errorf("no app %q in %s. Available: %s", name, appsDir, strings.Join(c.names(), " "))
 }
 
-// hosts are the hostnames the catalog gives to Workers, which cloudflare-check must not call unexpected.
-func (c catalog) hosts() map[string]bool {
-	out := map[string]bool{}
+// hosts maps each hostname the catalog gives to a Worker to that Worker's name. cloudflare-check must
+// not call these unexpected, and no Worker route may send them to another script.
+func (c catalog) hosts() map[string]string {
+	out := map[string]string{}
 	for _, a := range c {
 		for _, h := range append(slices.Clone(a.Domains), redirectSources(a)...) {
-			out[h] = true
+			out[h] = a.Worker
 		}
 	}
 	return out

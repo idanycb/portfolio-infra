@@ -116,7 +116,7 @@ func TestCatalogFindListsTheApps(t *testing.T) {
 	if _, err := cat.find("nope"); err == nil || !strings.Contains(err.Error(), "Available: site") {
 		t.Errorf("err = %v", err)
 	}
-	if h := cat.hosts(); !h["example.com"] || !h["www.example.com"] || len(h) != 2 {
+	if h := cat.hosts(); h["example.com"] != "site" || h["www.example.com"] != "site" || len(h) != 2 {
 		t.Errorf("hosts = %v", h)
 	}
 }

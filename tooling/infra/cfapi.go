@@ -263,6 +263,7 @@ var (
 	permWorkersScripts    = permission{"Workers Scripts Write", "e086da7e2179491d91ee5f35b3ca210a", accountScope}
 	permIndividualWorkers = permission{"Individual Workers Editor", "7e79ec33834341f28dd431ab73884400", workerScriptScope}
 	permDNSRead           = permission{"DNS Read", "82e64a83756745bbbb1c9c2701bf816b", zoneScope}
+	permWorkersRoutesRead = permission{"Workers Routes Read", "2072033d694d415a936eaeb94e6405b8", zoneScope}
 	permDNSWrite          = permission{"DNS Write", "4755a26eedb94da69e1066d98aa820be", zoneScope}
 	permWorkersRoutes     = permission{"Workers Routes Write", "28f4b596e7d643029c524985477ae49a", zoneScope}
 	permRedirectsWrite    = permission{"Dynamic URL Redirects Write", "74e1036f577a48528b78d2413b40538d", zoneScope}

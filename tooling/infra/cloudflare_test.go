@@ -70,8 +70,8 @@ func allText(r checkResult) string { return r.label + "\n" + strings.Join(r.line
 func TestCheckPassesOnAMatchingAccount(t *testing.T) {
 	cfg := mustConfig(t)
 	rs := checkCloudflare(cfg, goodState(cfg), nil)
-	if len(rs) != 5 {
-		t.Fatalf("got %d checks, want 5", len(rs))
+	if len(rs) != 6 {
+		t.Fatalf("got %d checks, want 6", len(rs))
 	}
 	if f := failing(rs); len(f) > 0 {
 		t.Errorf("failing: %v", f)
@@ -149,7 +149,7 @@ func TestCheckAcceptsTheWorkerAppRecordsOfTheCatalog(t *testing.T) {
 		liveRecord{"w3", dnsRecord{"AAAA", "other.example.com", "100::", true}},   // not in the catalog
 		liveRecord{"w4", dnsRecord{"AAAA", "static.example.com", "100::", false}}, // in the catalog, but not proxied
 	)
-	apps := map[string]bool{"example.com": true, "www.example.com": true, "static.example.com": true}
+	apps := map[string]string{"example.com": "site", "www.example.com": "site", "static.example.com": "site"}
 	dns := checkCloudflare(cfg, st, apps)[4]
 	text := allText(dns)
 	if dns.ok || strings.Contains(text, "dns_records/w1") || strings.Contains(text, "dns_records/w2") ||
@@ -325,6 +325,9 @@ func fakeCloudflare(t *testing.T) *cfAccount {
 	})
 	a.handle("GET /zones/zone1/dns_records", func(w http.ResponseWriter, r *http.Request) {
 		a.replyInfo(w, json.RawMessage(liveDNS), resultInfo{Page: 1, TotalPages: 1})
+	})
+	a.handle("GET /zones/zone1/workers/routes", func(w http.ResponseWriter, r *http.Request) {
+		a.reply(w, []workerRoute{})
 	})
 	return a
 }
@@ -513,5 +516,67 @@ func TestReadStatePagesThroughTheDNSRecords(t *testing.T) {
 	}
 	if f := failing(checkCloudflare(cfg, st, nil)); len(f) > 0 {
 		t.Errorf("failing: %v", f)
+	}
+}
+
+func TestCheckWorkerRoutes(t *testing.T) {
+	cfg := mustConfig(t)
+	hosts := map[string]string{"example.com": "site", "www.example.com": "site"}
+	cases := []struct {
+		name   string
+		routes []workerRoute
+		bad    bool
+		text   []string
+	}{
+		{"exact host to another Worker", []workerRoute{{"r1", "example.com/*", "maintenance"}}, true,
+			[]string{"route r1, pattern example.com/*, Worker maintenance, takes over example.com",
+				"example.com > Workers Routes", "curl -X DELETE -H \"Authorization: Bearer $TOKEN\" https://api.cloudflare.com/client/v4/zones/zone1/workers/routes/r1"}},
+		{"wildcard prefix", []workerRoute{{"r2", "*example.com/*", "maintenance"}}, true, []string{"takes over example.com, www.example.com"}},
+		{"wildcard subdomain", []workerRoute{{"r3", "*.example.com/*", "maintenance"}}, true, []string{"takes over www.example.com"}},
+		{"none route", []workerRoute{{"r4", "example.com/*", ""}}, true, []string{"(none: Workers disabled)"}},
+		{"route to the right Worker", []workerRoute{{"r5", "*example.com/*", "site"}}, false, nil},
+		{"unrelated host", []workerRoute{{"r6", "api.example.com/*", "maintenance"}, {"r7", "*.other.net/*", ""}}, false, nil},
+		{"subdomain wildcard leaves the apex", []workerRoute{{"r8", "*.example.com/*", "site"}, {"r9", "x.*.example.com/*", "other"}}, false, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			st := goodState(cfg)
+			st.Routes = c.routes
+			r := checkWorkerRoutes(cfg, st, hosts)
+			text := strings.Join(r.lines, "\n")
+			if r.ok == c.bad {
+				t.Fatalf("ok = %v:\n%s", r.ok, text)
+			}
+			for _, want := range c.text {
+				if !strings.Contains(text, want) {
+					t.Errorf("output lacks %q:\n%s", want, text)
+				}
+			}
+			if f := failing(checkCloudflare(cfg, st, hosts)); c.bad != (len(f) == 1 && strings.HasPrefix(f[0], "worker routes:")) {
+				t.Errorf("failing = %v", f)
+			}
+		})
+	}
+}
+
+func TestReadStateListsTheWorkerRoutes(t *testing.T) {
+	a := fakeCloudflare(t)
+	a.converge()
+	a.handle("GET /zones/zone1/workers/routes", func(w http.ResponseWriter, r *http.Request) {
+		a.reply(w, []workerRoute{{"r1", "example.com/*", "maintenance"}})
+	})
+	cfg := mustConfig(t)
+	st, err := readCloudflareState(newCFClient(testToken, cfg), cfg)
+	if err != nil || len(st.Routes) != 1 || st.Routes[0].Script != "maintenance" {
+		t.Fatalf("routes %v, %v", st.Routes, err)
+	}
+}
+
+func TestCloudflareCheckNeedsWorkersRoutesRead(t *testing.T) {
+	if !slices.ContainsFunc(cloudflareCheckNeeds, func(n need) bool { return n.perm == permWorkersRoutesRead }) {
+		t.Fatal("cloudflareCheckNeeds lacks Workers Routes Read")
+	}
+	if permWorkersRoutesRead.id != "2072033d694d415a936eaeb94e6405b8" || permWorkersRoutesRead.scope != zoneScope {
+		t.Errorf("permission = %+v", permWorkersRoutesRead)
 	}
 }

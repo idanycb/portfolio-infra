@@ -124,6 +124,15 @@ type cfState struct {
 	Tunnels            []cfTunnel // non-deleted cfd_tunnels with the configured name
 	Ingress            []ingressRule
 	DNS                []liveRecord
+	Routes             []workerRoute // the zone's Worker routes
+}
+
+// workerRoute is one entry of GET /zones/{id}/workers/routes. An empty Script is a "none" route,
+// which disables Workers for the pattern.
+type workerRoute struct {
+	ID      string `json:"id"`
+	Pattern string `json:"pattern"`
+	Script  string `json:"script"`
 }
 
 type cfTunnel struct {
@@ -254,6 +263,9 @@ func readCloudflareState(c *cfClient, cfg cfConfig) (cfState, error) {
 	if st.DNS, err = listAll[liveRecord](c, "/zones/"+st.ZoneID+"/dns_records", nil); err != nil {
 		return st, fmt.Errorf("list DNS records: %w", err)
 	}
+	if st.Routes, err = listAll[workerRoute](c, "/zones/"+st.ZoneID+"/workers/routes", nil); err != nil {
+		return st, fmt.Errorf("list Worker routes: %w", err)
+	}
 	return st, nil
 }
 
@@ -264,13 +276,16 @@ type checkResult struct {
 	result
 }
 
-func checkCloudflare(cfg cfConfig, st cfState, apps map[string]bool) []checkResult {
+// checkCloudflare compares the account with cloudflare.yaml. hosts maps each catalog hostname to the
+// Worker that serves it.
+func checkCloudflare(cfg cfConfig, st cfState, hosts map[string]string) []checkResult {
 	return []checkResult{
 		{fmt.Sprintf("zone: %s is active", cfg.Zone), checkZone(cfg, st)},
 		{"zero trust: Access is enabled", checkZeroTrust(st)},
 		{fmt.Sprintf("tunnel: exactly one remotely managed tunnel named %s", cfg.Tunnel.Name), checkTunnel(cfg, st)},
 		{"tunnel: ingress matches " + cloudflareFile, checkIngress(cfg, st)},
-		{"dns: every record is declared in " + cloudflareFile + ", an app CNAME to the tunnel or a Worker app hostname, and every declared record exists", checkDNS(cfg, st, apps)},
+		{"dns: every record is declared in " + cloudflareFile + ", an app CNAME to the tunnel or a Worker app hostname, and every declared record exists", checkDNS(cfg, st, hosts)},
+		{"worker routes: no route sends a catalog hostname to another Worker", checkWorkerRoutes(cfg, st, hosts)},
 	}
 }
 
@@ -402,10 +417,10 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// checkDNS compares the zone's records with cloudflare.yaml. apps holds the hostnames the app
+// checkDNS compares the zone's records with cloudflare.yaml. apps maps the hostnames the app
 // catalog gives to Workers: Cloudflare creates a proxied record for a custom domain and
 // app-add makes one for a redirect source, and they are the site's own, never to be deleted.
-func checkDNS(cfg cfConfig, st cfState, apps map[string]bool) result {
+func checkDNS(cfg cfConfig, st cfState, apps map[string]string) result {
 	owned := map[string]bool{} // targets of the app CNAMEs that may point at the tunnel
 	for _, t := range st.Tunnels {
 		owned[t.ID+".cfargotunnel.com"] = true
@@ -421,7 +436,7 @@ func checkDNS(cfg cfConfig, st cfState, apps map[string]bool) result {
 		case slices.ContainsFunc(cfg.DNS, func(d dnsRecord) bool { return d.matches(r.dnsRecord) }):
 		case strings.EqualFold(r.Type, "CNAME") && r.Proxied && owned[normContent("CNAME", r.Content)]:
 			cnames = append(cnames, strings.ToLower(r.Name))
-		case r.Proxied && apps[strings.ToLower(r.Name)]:
+		case r.Proxied && apps[strings.ToLower(r.Name)] != "":
 			workers = append(workers, strings.ToLower(r.Name))
 		default:
 			lines = append(lines, "unexpected: "+r.dnsRecord.String(),
@@ -448,6 +463,62 @@ func checkDNS(cfg cfConfig, st cfState, apps map[string]bool) result {
 		out = append(out, fmt.Sprintf("%d Worker app record(s): %s", len(workers), strings.Join(workers, ", ")))
 	}
 	return pass(out...)
+}
+
+// routeHostPattern turns the host part of a route pattern into a matcher. Cloudflare's `*` matches
+// any run of characters, so `*danycb.com` covers the apex and every subdomain while `*.danycb.com`
+// covers subdomains only.
+func routeHostPattern(pattern string) (*regexp.Regexp, error) {
+	host := strings.ToLower(pattern)
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	host, _, _ = strings.Cut(host, "/")
+	return regexp.Compile("^" + strings.ReplaceAll(regexp.QuoteMeta(host), `\*`, ".*") + "$")
+}
+
+// checkWorkerRoutes finds Worker routes that take a catalog hostname away from its Worker. A route
+// beats a Worker custom domain, so a stale one (an old maintenance Worker) hides the real site. A
+// "none" route (no script) disables Workers for its pattern, which conflicts just the same.
+func checkWorkerRoutes(cfg cfConfig, st cfState, hosts map[string]string) result {
+	names := make([]string, 0, len(hosts))
+	for h := range hosts {
+		names = append(names, h)
+	}
+	slices.Sort(names)
+	routes := slices.Clone(st.Routes)
+	slices.SortFunc(routes, func(a, b workerRoute) int {
+		return cmp.Or(strings.Compare(a.Pattern, b.Pattern), strings.Compare(a.ID, b.ID))
+	})
+
+	var lines []string
+	for _, r := range routes {
+		re, err := routeHostPattern(r.Pattern)
+		if err != nil {
+			lines = append(lines, fmt.Sprintf("route %s has a pattern that cannot be read: %q", r.ID, r.Pattern))
+			continue
+		}
+		var hit []string
+		for _, h := range names {
+			if re.MatchString(strings.ToLower(h)) && r.Script != hosts[h] {
+				hit = append(hit, h)
+			}
+		}
+		if len(hit) == 0 {
+			continue
+		}
+		script := r.Script
+		if script == "" {
+			script = "(none: Workers disabled)"
+		}
+		lines = append(lines, fmt.Sprintf("conflict: route %s, pattern %s, Worker %s, takes over %s", r.ID, r.Pattern, script, strings.Join(hit, ", ")),
+			fmt.Sprintf("    delete route %s in the dashboard (%s > Workers Routes), or: curl -X DELETE -H \"Authorization: Bearer $TOKEN\" %s/client/v4/zones/%s/workers/routes/%s",
+				r.ID, cfg.Zone, cloudflareOrigin, st.ZoneID, r.ID))
+	}
+	if len(lines) > 0 {
+		return fail(lines...)
+	}
+	return pass(fmt.Sprintf("%d route(s), none on a catalog hostname", len(routes)))
 }
 
 // Plan and apply. Apply never touches DNS, Zero Trust or the zone.
@@ -524,7 +595,7 @@ func executeCloudflare(c *cfClient, cfg cfConfig, st cfState, actions []cfAction
 
 // What each command needs from its token. DNS Read and the rest are zone-scoped to cloudflare.yaml's zone.
 var (
-	cloudflareCheckNeeds = needs(permZoneRead, permZeroTrustRead, permTunnelRead, permDNSRead)
+	cloudflareCheckNeeds = needs(permZoneRead, permZeroTrustRead, permTunnelRead, permDNSRead, permWorkersRoutesRead)
 	cloudflareApplyNeeds = append(slices.Clone(cloudflareCheckNeeds), need{perm: permTunnelWrite})
 )
 

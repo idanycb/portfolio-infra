@@ -38,7 +38,7 @@ type fakeCF struct {
 func everyPermission() []permGroup {
 	var out []permGroup
 	for _, p := range []permission{permTokensRead, permTokensWrite, permWorkersAdmin, permWorkersScripts, permIndividualWorkers,
-		permDNSRead, permDNSWrite, permWorkersRoutes, permRedirectsWrite, permZoneRead, permTunnelRead, permTunnelWrite,
+		permDNSRead, permDNSWrite, permWorkersRoutes, permWorkersRoutesRead, permRedirectsWrite, permZoneRead, permTunnelRead, permTunnelWrite,
 		permZeroTrustRead, permAppsRead, permAppsWrite, permSvcTokensRead, permSvcTokensWrite} {
 		id := p.id
 		if id == "" {
@@ -200,9 +200,9 @@ func TestAskTokenFailsBeforeAnyOtherCallWhenAPermissionIsMissing(t *testing.T) {
 	f.token = tokenWith(testExpiry, "203.0.113.7", needs(permTokensRead, permZoneRead, permZeroTrustRead)...)
 	_, stderr, err := asking(t, "cloudflare-check", cloudflareCheckNeeds)
 	if err == nil {
-		t.Fatal("a token without DNS Read and Cloudflare Tunnel Read passed")
+		t.Fatal("a token without DNS Read, Cloudflare Tunnel Read and Workers Routes Read passed")
 	}
-	for _, want := range []string{"Zone › DNS › Read, with Zone Resources: Include › Specific zone › example.com", "Account › Cloudflare Tunnel › Read", "2 permission(s)"} {
+	for _, want := range []string{"Zone › DNS › Read, with Zone Resources: Include › Specific zone › example.com", "Account › Cloudflare Tunnel › Read", "Zone › Workers Routes › Read", "3 permission(s)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q:\n%v", want, err)
 		}
