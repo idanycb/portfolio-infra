@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,10 +98,12 @@ func isForbidden(err error) bool {
 // cfClient talks to the Cloudflare API on behalf of one account with one token.
 type cfClient struct {
 	token     string // never printed, logged, or put in argv or env
+	tokenID   string // the token's own ID, once verified
 	accountID string
 	cfg       cfConfig // cloudflare.yaml, which the token was checked against
 	http      *http.Client
 	zones     map[string]cfZone // by lower-case name
+	groups    []permGroup       // the permission groups Cloudflare offers, once askToken has read them
 }
 
 func newCFClient(token string, cfg cfConfig) *cfClient {
@@ -130,6 +133,11 @@ func (c *cfClient) call(method, path string, query url.Values, body any) (envelo
 		}
 		reader = bytes.NewReader(b)
 	}
+	return c.callRaw(method, path, query, reader, "application/json")
+}
+
+// callRaw is call with a body already encoded as contentType (nil for none).
+func (c *cfClient) callRaw(method, path string, query url.Values, reader io.Reader, contentType string) (envelope, error) {
 	u := strings.TrimRight(cloudflareAPI, "/") + "/client/v4" + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -139,8 +147,8 @@ func (c *cfClient) call(method, path string, query url.Values, body any) (envelo
 		return envelope{}, &apiFailure{method: method, path: path, detail: c.scrub(err.Error())}
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if reader != nil {
+		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -356,7 +364,12 @@ func resourcePaths(m map[string]any, prefix []string) [][]string {
 }
 
 // ids are the resolved scope targets of one audit. An empty zone skips the zone-scope check.
-type scopeIDs struct{ account, zone string }
+// tags maps a Workers script name to its tag: a token for one Worker is keyed by the tag,
+// and a key holding the name is accepted by Cloudflare but grants nothing.
+type scopeIDs struct {
+	account, zone string
+	tags          map[string]string
+}
 
 // covers reports whether the policy's resources include the need's scope. A grant on the whole account covers everything under it.
 func (g tokenPolicy) covers(n need, ids scopeIDs) bool {
@@ -374,7 +387,10 @@ func (g tokenPolicy) covers(n need, ids scopeIDs) bool {
 					return true
 				}
 			case workerScriptScope:
-				if strings.Contains(key, "worker.script") && (strings.HasSuffix(key, ".*") || n.target == "" || strings.Contains(key, n.target)) {
+				if !strings.Contains(key, "worker.script") {
+					continue
+				}
+				if tag := ids.tags[n.target]; strings.HasSuffix(key, ".*") || n.target == "" || (tag != "" && strings.HasSuffix(key, "."+tag)) {
 					return true
 				}
 			}
@@ -508,6 +524,7 @@ func askToken(command string, needed []need) (*cfClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.tokenID = id
 	var info tokenInfo
 	if err := c.get(c.account("/tokens/"+id), nil, &info); err != nil {
 		if isForbidden(err) {
@@ -516,7 +533,16 @@ func askToken(command string, needed []need) (*cfClient, error) {
 		return nil, fmt.Errorf("read the token's own policy: %w", err)
 	}
 
+	if err := c.checkPermissionNames(needed); err != nil {
+		return nil, err
+	}
+
 	ids := scopeIDs{account: cfg.AccountID}
+	if slices.ContainsFunc(needed, func(n need) bool { return n.perm.scope == workerScriptScope && n.target != "" }) {
+		if ids.tags, err = c.scriptTags(); err != nil {
+			return nil, err
+		}
+	}
 	if a := auditToken(info, needed, ids); len(a.missing) > 0 {
 		return nil, missingError(command, a.missing, cfg.Zone)
 	}
@@ -535,6 +561,119 @@ func askToken(command string, needed []need) (*cfClient, error) {
 	}
 	okf("The token is active and holds every permission %s needs.", command)
 	return c, nil
+}
+
+// checkPermissionNames resolves every need against the groups Cloudflare offers. A name that
+// does not exist is a bug in the permission table, so say so with the closest real names
+// instead of leaving the operator to add a permission they cannot find.
+func (c *cfClient) checkPermissionNames(needed []need) error {
+	groups, err := listAll[permGroup](c, c.account("/tokens/permission_groups"), nil)
+	if err != nil {
+		return fmt.Errorf("list the permission groups: %w", err)
+	}
+	c.groups = groups
+	var lines, seen []string
+	for _, n := range needed {
+		p := n.perm
+		if slices.Contains(seen, p.name) {
+			continue
+		}
+		seen = append(seen, p.name)
+		if _, ok := c.groupID(p); ok {
+			continue
+		}
+		line := fmt.Sprintf("infra asks for permission group %q, which Cloudflare doesn't have.", p.name)
+		if near := closestNames(p.name, groups, 3); len(near) > 0 {
+			line += " Closest: " + strings.Join(near, ", ") + "."
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) > 0 {
+		return errors.New(strings.Join(lines, "\n") + "\nThis is a bug in the permission table in tooling/infra/cfapi.go. Fix the name there.")
+	}
+	return nil
+}
+
+// groupID is the id Cloudflare gives permission p: found by name, else by the id measured earlier.
+func (c *cfClient) groupID(p permission) (string, bool) {
+	for _, g := range c.groups {
+		if strings.EqualFold(g.Name, p.name) {
+			return g.ID, true
+		}
+	}
+	for _, g := range c.groups {
+		if p.id != "" && g.ID == p.id {
+			return g.ID, true
+		}
+	}
+	return "", false
+}
+
+// closestNames ranks the groups by words shared with name, then by edit distance.
+func closestNames(name string, groups []permGroup, n int) []string {
+	words := strings.Fields(strings.ToLower(name))
+	type scored struct {
+		name         string
+		shared, dist int
+	}
+	var all []scored
+	for _, g := range groups {
+		gw := strings.Fields(strings.ToLower(g.Name))
+		shared := 0
+		for _, w := range words {
+			if slices.Contains(gw, w) {
+				shared++
+			}
+		}
+		all = append(all, scored{g.Name, shared, editDistance(strings.ToLower(name), strings.ToLower(g.Name))})
+	}
+	slices.SortFunc(all, func(a, b scored) int {
+		return cmp.Or(cmp.Compare(b.shared, a.shared), cmp.Compare(a.dist, b.dist), strings.Compare(a.name, b.name))
+	})
+	var out []string
+	for _, s := range all[:min(n, len(all))] {
+		out = append(out, strconv.Quote(s.name))
+	}
+	return out
+}
+
+func editDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(b)]
+}
+
+// scriptItem is a Workers script as the account lists it.
+type scriptItem struct {
+	ID  string `json:"id"` // the script's name
+	Tag string `json:"tag"`
+}
+
+// scriptTags maps each visible Workers script name to its tag.
+func (c *cfClient) scriptTags() (map[string]string, error) {
+	items, err := listAll[scriptItem](c, c.account("/workers/scripts"), nil)
+	if err != nil {
+		return nil, fmt.Errorf("list the Workers scripts: %w", err)
+	}
+	tags := map[string]string{}
+	for _, it := range items {
+		tags[it.ID] = it.Tag
+	}
+	return tags, nil
 }
 
 func missingError(command string, missing []need, zone string) error {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,15 +27,33 @@ type fakeCF struct {
 	auths map[string]bool
 	route map[string]http.HandlerFunc
 
-	token      tokenInfo // the token's own policy, as GET /accounts/{id}/tokens/tok1 returns it
-	userOwned  bool      // account verify answers 1000 Invalid API Token; user verify works
-	verifyOnly string    // when set, replaces the verify status ("active")
+	token      tokenInfo        // the token's own policy, as GET /accounts/{id}/tokens/tok1 returns it
+	userOwned  bool             // account verify answers 1000 Invalid API Token; user verify works
+	verifyOnly string           // when set, replaces the verify status ("active")
+	groups     []permGroup      // the permission groups Cloudflare offers; every permission in the table by default
+	fallback   http.HandlerFunc // answers what no route and no built-in path does
+}
+
+// everyPermission is the whole permission table, as Cloudflare would list it if every name were right.
+func everyPermission() []permGroup {
+	var out []permGroup
+	for _, p := range []permission{permTokensRead, permTokensWrite, permWorkersAdmin, permWorkersScripts, permIndividualWorkers,
+		permDNSRead, permDNSWrite, permWorkersRoutes, permRedirectsWrite, permZoneRead, permTunnelRead, permTunnelWrite,
+		permZeroTrustRead, permAppsRead, permAppsWrite, permSvcTokensRead, permSvcTokensWrite} {
+		id := p.id
+		if id == "" {
+			id = "id-" + strings.ReplaceAll(strings.ToLower(p.name), " ", "-")
+		}
+		out = append(out, permGroup{ID: id, Name: p.name})
+	}
+	return out
 }
 
 func newFakeCF(t *testing.T) *fakeCF {
 	t.Helper()
 	f := &fakeCF{t: t, auths: map[string]bool{}, route: map[string]http.HandlerFunc{}}
 	f.token = tokenWith(testExpiry, "203.0.113.7", needs(permTokensRead)...)
+	f.groups = everyPermission()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.calls = append(f.calls, r.Method+" "+strings.TrimPrefix(r.URL.RequestURI(), "/client/v4"))
@@ -65,7 +84,13 @@ func newFakeCF(t *testing.T) *fakeCF {
 			f.fail(w, 401, 1000, "Invalid API Token")
 		case "/accounts/" + testAccount + "/tokens/tok1":
 			f.reply(w, f.token)
+		case "/accounts/" + testAccount + "/tokens/permission_groups":
+			f.reply(w, f.groups)
 		default:
+			if f.fallback != nil {
+				f.fallback(w, r)
+				return
+			}
 			f.fail(w, 404, 7003, "no route "+r.Method+" "+path)
 		}
 	}))
@@ -181,7 +206,8 @@ func TestAskTokenFailsBeforeAnyOtherCallWhenAPermissionIsMissing(t *testing.T) {
 	if strings.Contains(err.Error(), "Zone Read") || strings.Contains(err.Error(), "Zero Trust Read") {
 		t.Errorf("error lists permissions the token has:\n%v", err)
 	}
-	wantCalls := "GET /accounts/" + testAccount + "/tokens/verify\nGET /accounts/" + testAccount + "/tokens/tok1"
+	acct := "/accounts/" + testAccount
+	wantCalls := "GET " + acct + "/tokens/verify\nGET " + acct + "/tokens/tok1\nGET " + acct + "/tokens/permission_groups?page=1&per_page=100"
 	if got := f.callList(); got != wantCalls {
 		t.Errorf("calls:\n%s\nwant only the token's own:\n%s", got, wantCalls)
 	}
@@ -315,7 +341,7 @@ func TestAskTokenChecksTheZoneScope(t *testing.T) {
 
 func TestPermissionScopes(t *testing.T) {
 	acct := "com.cloudflare.api.account." + testAccount
-	ids := scopeIDs{account: testAccount, zone: "z1"}
+	ids := scopeIDs{account: testAccount, zone: "z1", tags: map[string]string{"blog": "tag-blog", "other": "tag-other"}}
 	grant := func(res map[string]any) tokenPolicy {
 		return tokenPolicy{Effect: "allow", Resources: res, PermissionGroups: []permGroup{{Name: "X"}}}
 	}
@@ -333,8 +359,10 @@ func TestPermissionScopes(t *testing.T) {
 		{"another zone", map[string]any{"com.cloudflare.api.account.zone.z2": "*"}, need{perm: permDNSRead}, false},
 		{"account covers a zone", map[string]any{acct: "*"}, need{perm: permDNSRead}, true},
 		{"every script", map[string]any{"com.cloudflare.edge.worker.script.*": "*"}, need{permIndividualWorkers, "blog"}, true},
-		{"this script", map[string]any{"com.cloudflare.edge.worker.script." + testAccount + "_blog": "*"}, need{permIndividualWorkers, "blog"}, true},
-		{"another script", map[string]any{"com.cloudflare.edge.worker.script." + testAccount + "_other": "*"}, need{permIndividualWorkers, "blog"}, false},
+		{"this script by tag", map[string]any{acct: map[string]any{"com.cloudflare.edge.worker.script.tag-blog": "*"}}, need{permIndividualWorkers, "blog"}, true},
+		{"another script by tag", map[string]any{acct: map[string]any{"com.cloudflare.edge.worker.script.tag-other": "*"}}, need{permIndividualWorkers, "blog"}, false},
+		{"a key holding the name grants nothing", map[string]any{acct: map[string]any{"com.cloudflare.edge.worker.script.blog": "*"}}, need{permIndividualWorkers, "blog"}, false},
+		{"a script with no tag found", map[string]any{acct: map[string]any{"com.cloudflare.edge.worker.script.tag-gone": "*"}}, need{permIndividualWorkers, "gone"}, false},
 	}
 	for _, c := range cases {
 		if got := grant(c.res).covers(c.need, ids); got != c.want {
@@ -452,5 +480,71 @@ func TestConfigNeedsA32HexAccountID(t *testing.T) {
 		if _, err := parseCloudflareConfig([]byte(yaml)); err == nil || !strings.Contains(err.Error(), "account_id") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestAskTokenFailsOnAPermissionNameCloudflareDoesNotHave(t *testing.T) {
+	cfDir(t)
+	f := newFakeCF(t)
+	f.groups = slicesWithout(everyPermission(), permZoneRead.name, permTunnelRead.name)
+	f.groups = append(f.groups, permGroup{ID: "z", Name: "Zone Settings Read"}, permGroup{ID: "t", Name: "Cloudflare Tunnel Edit"})
+	f.grant(cloudflareCheckNeeds)
+	_, _, err := asking(t, "cloudflare-check", cloudflareCheckNeeds)
+	if err == nil {
+		t.Fatal("a need Cloudflare does not have passed")
+	}
+	for _, want := range []string{`asks for permission group "Zone Read", which Cloudflare doesn't have`, `"Zone Settings Read"`,
+		`asks for permission group "Cloudflare Tunnel Read", which Cloudflare doesn't have`, `"Cloudflare Tunnel Edit"`, "bug"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q:\n%v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), `asks for permission group "DNS Read"`) {
+		t.Errorf("error names a group that exists:\n%v", err)
+	}
+}
+
+func TestAskTokenResolvesAPermissionByItsKnownIDWhenCloudflareRenamedIt(t *testing.T) {
+	cfDir(t)
+	f := newFakeCF(t)
+	f.groups = append(slicesWithout(everyPermission(), permDNSRead.name), permGroup{ID: permDNSRead.id, Name: "DNS Records Read"})
+	f.token = tokenWith(testExpiry, "203.0.113.7", withImplied(cloudflareCheckNeeds)...)
+	f.token.Policies = append(f.token.Policies, tokenPolicy{Effect: "allow", Resources: map[string]any{"com.cloudflare.api.account." + testAccount: "*"},
+		PermissionGroups: []permGroup{{ID: permDNSRead.id, Name: "DNS Records Read"}}})
+	if _, _, err := asking(t, "cloudflare-check", cloudflareCheckNeeds); err != nil {
+		t.Errorf("a renamed group with a known id failed: %v", err)
+	}
+}
+
+func slicesWithout(groups []permGroup, names ...string) []permGroup {
+	var out []permGroup
+	for _, g := range groups {
+		if !slices.Contains(names, g.Name) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func TestAskTokenReadsWorkerTagsForAWorkerScopedPermission(t *testing.T) {
+	cfDir(t)
+	f := newFakeCF(t)
+	f.handle("GET /accounts/"+testAccount+"/workers/scripts", func(w http.ResponseWriter, r *http.Request) {
+		f.reply(w, []scriptItem{{ID: "blog", Tag: "tag-blog"}, {ID: "other", Tag: "tag-other"}})
+	})
+	needed := []need{{permIndividualWorkers, "blog"}}
+	grant := func(tag string) {
+		f.token = tokenWith(testExpiry, "203.0.113.7", needs(permTokensRead)...)
+		f.token.Policies = append(f.token.Policies, tokenPolicy{Effect: "allow",
+			Resources:        map[string]any{"com.cloudflare.api.account." + testAccount: map[string]any{"com.cloudflare.edge.worker.script." + tag: "*"}},
+			PermissionGroups: []permGroup{{Name: permIndividualWorkers.name}}})
+	}
+	grant("blog") // keyed by name
+	if _, _, err := asking(t, "worker-secrets", needed); err == nil || !strings.Contains(err.Error(), "Individual Workers Editor (script blog)") {
+		t.Errorf("a name-keyed token passed: %v", err)
+	}
+	grant("tag-blog")
+	if _, _, err := asking(t, "worker-secrets", needed); err != nil {
+		t.Errorf("a tag-keyed token failed: %v", err)
 	}
 }
