@@ -38,6 +38,7 @@ func init() {
 		{"cloudflare-check", "", "Compare cloudflare/cloudflare.yaml with the live Cloudflare account (read-only; asks for a per-run API token)", cmdCloudflareCheck},
 		{"cloudflare-apply", "[-y]", "Create the tunnel and set its ingress from cloudflare/cloudflare.yaml (asks first unless -y; asks for a per-run API token)", cmdCloudflareApply},
 		{"cloudflare-token", "[-y]", "Read a dashboard-created tunnel-only Cloudflare API token (hidden prompt or stdin), check it, store it as a new version in OCI Vault (the one token that persists, in Vault)", cmdCloudflareToken},
+		{"app-validate", "", "Validate every apps/*.yaml catalog file against cloudflare/cloudflare.yaml (offline, no token)", cmdAppValidate},
 		{"functions-push", "", "Build the two function images for arm64 and push them to OCIR; prints the digest references for the tunnel-token stack", cmdFunctionsPush},
 		{"tunnel-rotate", "[-y]", "Rotate the tunnel token in OCI Vault now and wait for the outcome", cmdTunnelRotate},
 		{"tunnel", "", "Open a Bastion port forward to the private Kubernetes API and keep it up until Ctrl-C", cmdTunnel},

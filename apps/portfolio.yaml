@@ -1,0 +1,15 @@
+# One file per app, named <name>.yaml. `infra app-add portfolio` onboards it
+# (Worker, domains, redirects, deploy token) and `infra app-validate` checks it offline.
+# No secret names here: Cloudflare is the only source of truth for Worker secrets
+# (`infra worker-secrets list portfolio`).
+name: portfolio
+kind: workers-static
+repo: idanycb/Portfolio
+worker: portfolio
+domains:
+  - danycb.com
+redirects:
+  - from: www.danycb.com
+    to: danycb.com
+build:
+  template: next-static
