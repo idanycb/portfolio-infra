@@ -15,14 +15,14 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// cloudflare.yaml declares what the laptop owns in Cloudflare: the tunnel, its
+// cloudflare/cloudflare.yaml declares what the laptop owns in Cloudflare: the tunnel, its
 // ingress and the DNS records that are not an app's. cloudflare-check compares
 // it with the live account, cloudflare-apply reconciles the tunnel. Everything
 // goes through the logged-in cf CLI, so no API token is involved.
 
-const cloudflareFile = "cloudflare.yaml"
+const cloudflareFile = "cloudflare/cloudflare.yaml"
 
-// cfConfig is cloudflare.yaml. The account ID is derived from the zone.
+// cfConfig is cloudflare/cloudflare.yaml. The account ID is derived from the zone.
 type cfConfig struct {
 	Zone   string      `yaml:"zone"`
 	Tunnel tunnelSpec  `yaml:"tunnel"`
@@ -156,7 +156,7 @@ type foundation struct {
 
 func (f foundation) tunnelCNAME() string { return f.TunnelID + ".cfargotunnel.com" }
 
-// cloudflareFoundation looks up the zone, its account and the one tunnel named in cloudflare.yaml.
+// cloudflareFoundation looks up the zone, its account and the one tunnel named in cloudflare/cloudflare.yaml.
 func cloudflareFoundation() (foundation, error) {
 	cfg, err := loadCloudflareConfig()
 	if err != nil {

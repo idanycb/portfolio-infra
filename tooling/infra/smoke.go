@@ -544,7 +544,7 @@ func (s *smoke) removeStalePublicResources() error {
 func (s *smoke) publicSetup() result {
 	f, err := cloudflareFoundation()
 	if err != nil {
-		return errLines("could not look up the zone and tunnel from cloudflare.yaml (cf auth login? infra cloudflare-apply?):", err)
+		return errLines("could not look up the zone and tunnel from cloudflare/cloudflare.yaml (cf auth login? infra cloudflare-apply?):", err)
 	}
 	s.cf, s.zoneID = cfCLI{accountID: f.AccountID}, f.ZoneID
 	s.host = "echo-smoke." + f.ZoneName
@@ -686,7 +686,7 @@ func (s *smoke) tunnelConnectors() result {
 	}
 	f, err := cloudflareFoundation()
 	if err != nil {
-		return errLines("could not look up the tunnel from cloudflare.yaml (cf auth login?):", err)
+		return errLines("could not look up the tunnel from cloudflare/cloudflare.yaml (cf auth login?):", err)
 	}
 	return connectorsFromNAT(cfCLI{accountID: f.AccountID}, f.TunnelID, natIP)
 }

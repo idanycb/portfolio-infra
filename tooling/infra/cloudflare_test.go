@@ -254,6 +254,7 @@ esac
 func fakeCloudflare(t *testing.T) (calls string) {
 	t.Helper()
 	dir, bin := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(dir, filepath.Dir(cloudflareFile)), 0o755)
 	os.WriteFile(filepath.Join(dir, cloudflareFile), []byte(testConfig), 0o644)
 	os.WriteFile(filepath.Join(bin, "cf"), []byte(statefulCF), 0o755)
 	t.Chdir(dir)
