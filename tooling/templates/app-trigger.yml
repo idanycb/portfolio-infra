@@ -1,0 +1,36 @@
+# The workflow an app repo needs, and nothing else. Copy it to .github/workflows/deploy.yml
+# in the app repo and replace APP_NAME with the app's name in portfolio-infra's apps/ catalog.
+#
+# It asks portfolio-infra to build and deploy this commit. The app repo holds no Cloudflare
+# credential, only the dispatch App's id and key, which `infra github-app-rotate` sets:
+#   variable INFRA_DISPATCH_APP_ID, secret INFRA_DISPATCH_APP_KEY
+# That App is installed only on idanycb/portfolio-infra, with only Actions: write.
+# The central workflow builds only commits that are on this repo's main, so the filters
+# below can be as narrow as the app likes without changing what is safe to build.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    # paths: [src/**, public/**]  # optional: skip deploys for changes that do not affect the site
+
+permissions: {}
+
+jobs:
+  trigger:
+    name: Ask portfolio-infra to build and deploy
+    runs-on: ubuntu-latest
+    steps:
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          app-id: ${{ vars.INFRA_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.INFRA_DISPATCH_APP_KEY }}
+          owner: idanycb
+          repositories: portfolio-infra
+          permission-actions: write
+      - name: Dispatch the central workflow
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SHA: ${{ github.sha }}
+        run: gh workflow run app-build-deploy.yml --repo idanycb/portfolio-infra --ref main -f app=APP_NAME -f sha="$SHA"

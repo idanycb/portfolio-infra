@@ -1,0 +1,184 @@
+# Builds and deploys one catalog app. It is started only by `gh workflow run` from an app repo's
+# trigger workflow (tooling/templates/app-trigger.yml), which holds the dispatch GitHub App's key.
+#
+#   validate  no secrets  the app is in the catalog; the SHA is on main of the catalog's repo
+#   build     no secrets  checks out that SHA, builds with the app's template, attests the tarball
+#   deploy    deploy-<app> environment  verifies the attestation, checks wrangler.jsonc, wrangler deploy
+#
+# Inputs reach the shell only through env:, never by interpolation into a script.
+name: app-build-deploy
+
+run-name: Deploy ${{ inputs.app }} at ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: App name from the apps/ catalog
+        required: true
+        type: string
+      sha:
+        description: Full 40-character commit SHA on main of the app's repo
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate ${{ inputs.app }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      repo: ${{ steps.resolve.outputs.repo }}
+      worker: ${{ steps.resolve.outputs.worker }}
+      kind: ${{ steps.resolve.outputs.kind }}
+      template: ${{ steps.resolve.outputs.template }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check the inputs
+        env:
+          APP: ${{ inputs.app }}
+          SHA: ${{ inputs.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          [[ "$REF" == refs/heads/main ]] || { echo "::error::This workflow deploys from main only (ran on $REF)."; exit 1; }
+          [[ "$APP" =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || { echo "::error::The app name is not a catalog name."; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be 40 lowercase hex characters."; exit 1; }
+      - id: resolve
+        name: Resolve the app from the catalog
+        env:
+          APP: ${{ inputs.app }}
+        run: go run ./tooling/infra app-resolve "$APP" >> "$GITHUB_OUTPUT"
+      - name: Check the SHA is on main of the catalog's repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ steps.resolve.outputs.repo }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          # This job holds no credential beyond the workflow's own token, which reads public repos only.
+          visibility="$(gh api "repos/$REPO" --jq .visibility 2>/dev/null)" || visibility=unreadable
+          if [[ "$visibility" != public ]]; then
+            echo "::error::$REPO is $visibility. The central workflow reads app repos with no credential, so only public repos can be built."
+            exit 1
+          fi
+          status="$(gh api "repos/$REPO/compare/$SHA...main" --jq .status)" ||
+            { echo "::error::$SHA is not a commit of $REPO."; exit 1; }
+          case "$status" in
+            ahead | identical) echo "$SHA is on main of $REPO ($status)." ;;
+            *) echo "::error::$SHA is not an ancestor of main in $REPO (compare says $status)."; exit 1 ;;
+          esac
+
+  build:
+    name: Build ${{ inputs.app }}
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: infra
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ needs.validate.outputs.repo }}
+          ref: ${{ inputs.sha }}
+          path: app
+          persist-credentials: false
+      - name: Check out exactly the requested commit
+        env:
+          SHA: ${{ inputs.sha }}
+        run: '[[ "$(git -C app rev-parse HEAD)" == "$SHA" ]] || { echo "::error::The checkout is not at $SHA."; exit 1; }'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: infra/go.mod
+      - name: Build with template next-static
+        if: needs.validate.outputs.template == 'next-static'
+        uses: ./infra/.github/app-templates/next-static
+        with:
+          path: app
+      - name: Pack the artifact
+        working-directory: infra
+        env:
+          APP: ${{ inputs.app }}
+        # Only wrangler.jsonc, package.json, the lockfile, out/ and the Worker source go in (see appwrangler.go).
+        run: |
+          mkdir -p ../dist
+          go run ./tooling/infra app-pack "$APP" ../app ../dist/app.tar.gz
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: dist/app.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: app-build
+          path: dist/app.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy ${{ inputs.app }}
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    environment: deploy-${{ inputs.app }}
+    permissions:
+      contents: read
+      attestations: read
+    concurrency:
+      group: deploy-${{ inputs.app }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: infra
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: infra/go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: app-build
+          path: dist
+      - name: Verify the attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The tarball must have been built by this workflow file, on main, in this very commit.
+        run: |
+          gh attestation verify dist/app.tar.gz --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/app-build-deploy.yml" \
+            --source-ref refs/heads/main \
+            --source-digest "$GITHUB_SHA" \
+            --deny-self-hosted-runners
+      - name: Unpack and check wrangler.jsonc
+        working-directory: infra
+        env:
+          APP: ${{ inputs.app }}
+        # The Go command owns domains and routes, so the deploy token needs no zone permission.
+        # It stops a wrangler.jsonc that renames the Worker, adds routes or runs a build command.
+        run: |
+          mkdir ../work
+          tar -xzf ../dist/app.tar.gz -C ../work
+          go run ./tooling/infra wrangler-check "$APP" ../work
+      - name: Deploy
+        working-directory: work
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+          APP: ${{ inputs.app }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          npx wrangler@4 deploy
+          echo "Deployed $APP at $SHA." >> "$GITHUB_STEP_SUMMARY"
