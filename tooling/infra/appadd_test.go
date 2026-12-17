@@ -26,10 +26,15 @@ echo "gh $*" >> "$CALLS"
 case "$*" in
   "auth status") ;;
   "api repos/idanycb/portfolio-infra/environments/deploy-site")
-    if [ -e "$STATE/env" ]; then echo '{"deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false}}'
+    if [ -e "$STATE/env" ]; then echo '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
     else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   "api --method PUT repos/idanycb/portfolio-infra/environments/deploy-site --silent --input -")
     cat > "$STATE/envbody"; touch "$STATE/env" ;;
+  "api --paginate --slurp repos/idanycb/portfolio-infra/environments/deploy-site/deployment-branch-policies?per_page=100")
+    if [ -e "$STATE/branch" ]; then echo '[{"total_count":1,"branch_policies":[{"name":"main","type":"branch"}]}]'
+    else echo '[{"total_count":0,"branch_policies":[]}]'; fi ;;
+  "api --method POST repos/idanycb/portfolio-infra/environments/deploy-site/deployment-branch-policies --silent --input -")
+    cat > "$STATE/branch" ;;
   "variable set CLOUDFLARE_ACCOUNT_ID --repo idanycb/portfolio-infra --env deploy-site --body "*)
     for last in "$@"; do :; done; echo "$last" > "$STATE/var" ;;
   "secret set CLOUDFLARE_API_TOKEN --repo idanycb/portfolio-infra --env deploy-site")
@@ -365,8 +370,11 @@ func TestAppAddConvergesOnAnEmptyAccount(t *testing.T) {
 	if v, _ := os.ReadFile(filepath.Join(a.gh, "var")); strings.TrimSpace(string(v)) != testAccount {
 		t.Errorf("CLOUDFLARE_ACCOUNT_ID = %q", v)
 	}
-	if body, _ := os.ReadFile(filepath.Join(a.gh, "envbody")); !strings.Contains(string(body), `"protected_branches":true`) {
+	if body, _ := os.ReadFile(filepath.Join(a.gh, "envbody")); !strings.Contains(string(body), `"custom_branch_policies":true`) || !strings.Contains(string(body), `"protected_branches":false`) {
 		t.Errorf("environment body = %s", body)
+	}
+	if body, _ := os.ReadFile(filepath.Join(a.gh, "branch")); string(body) != `{"name":"main","type":"branch"}` {
+		t.Errorf("branch policy body = %q, want only main", body)
 	}
 	if calls := a.ghCalls(); !strings.Contains(calls, "secret set CLOUDFLARE_API_TOKEN --repo idanycb/portfolio-infra --env deploy-site\n") {
 		t.Errorf("gh calls:\n%s", calls)

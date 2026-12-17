@@ -21,6 +21,9 @@ import (
 // centralRepo holds the deploy-<app> environments and runs every app's build and deploy.
 const centralRepo = "idanycb/portfolio-infra"
 
+// deployBranch is the only central-repo branch whose runs may use a deploy-<app> environment.
+const deployBranch = "main"
+
 // now is a variable so tests can fix the date in a token's name.
 var now = time.Now
 
@@ -225,31 +228,54 @@ func storeDeployToken(a app, accountID, value string) error {
 	return nil
 }
 
-// ensureDeployEnvironment creates the environment when it is missing, restricted to protected
-// branches, and leaves an existing one as it is, warning when it is not restricted.
+// ensureDeployEnvironment converges the environment on "deploys only from branch main", creating it
+// when missing. A custom branch policy rather than "protected branches", because the central repo's
+// main has no branch protection (the operator pushes to it directly), so that setting would refuse
+// every deploy.
 func ensureDeployEnvironment(env string) error {
 	path := "repos/" + centralRepo + "/environments/" + env
+	var e struct {
+		Policy *struct {
+			Custom    bool `json:"custom_branch_policies"`
+			Protected bool `json:"protected_branches"`
+		} `json:"deployment_branch_policy"`
+	}
 	out, err := gh("api", path)
 	switch {
 	case err == nil:
-		var e struct {
-			Policy *struct {
-				Protected bool `json:"protected_branches"`
-			} `json:"deployment_branch_policy"`
+		if err := json.Unmarshal([]byte(out), &e); err != nil {
+			return fmt.Errorf("could not read environment '%s': %w", env, err)
 		}
-		if json.Unmarshal([]byte(out), &e) == nil && (e.Policy == nil || !e.Policy.Protected) {
-			warnf("Environment '%s' is not limited to protected branches. Restrict it in %s's settings.", env, centralRepo)
-		}
-		return nil
 	case strings.Contains(err.Error(), "404"):
-		logf("Creating environment '%s', limited to protected branches", env)
-		body := `{"deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false}}`
-		if err := ghInput(body, "api", "--method", "PUT", path, "--silent", "--input", "-"); err != nil {
-			return fmt.Errorf("could not create environment '%s': %w", env, err)
-		}
-		return nil
+		logf("Creating environment '%s'", env)
+	default:
+		return fmt.Errorf("could not read environment '%s': %w", env, err)
 	}
-	return fmt.Errorf("could not read environment '%s': %w", env, err)
+	if e.Policy == nil || !e.Policy.Custom || e.Policy.Protected {
+		logf("Limiting environment '%s' to deployments from branch %s", env, deployBranch)
+		body := `{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}`
+		if err := ghInput(body, "api", "--method", "PUT", path, "--silent", "--input", "-"); err != nil {
+			return fmt.Errorf("could not set the branch policy of environment '%s': %w", env, err)
+		}
+	}
+	var pages []struct {
+		Policies []struct{ Name, Type string } `json:"branch_policies"`
+	}
+	if err := ghJSON(&pages, "api", "--paginate", "--slurp", path+"/deployment-branch-policies?per_page=100"); err != nil {
+		return fmt.Errorf("could not list the branch policies of environment '%s': %w", env, err)
+	}
+	for _, p := range pages {
+		for _, b := range p.Policies {
+			if b.Name == deployBranch && b.Type != "tag" {
+				return nil
+			}
+		}
+	}
+	body := fmt.Sprintf(`{"name":%q,"type":"branch"}`, deployBranch)
+	if err := ghInput(body, "api", "--method", "POST", path+"/deployment-branch-policies", "--silent", "--input", "-"); err != nil {
+		return fmt.Errorf("could not allow branch %s on environment '%s': %w", deployBranch, env, err)
+	}
+	return nil
 }
 
 // promptLine asks one question on the terminal. A variable so tests can answer.
