@@ -1,0 +1,34 @@
+name: next-static
+description: >-
+  Build a static Next.js export in an app repo checkout. The app repo defines the scripts.
+  `pnpm verify` runs its lint, typecheck and unit tests, and `pnpm build` writes the static
+  site to out/. Node 24 and the pnpm version in package.json's packageManager field.
+inputs:
+  path:
+    description: Directory of the app repo checkout, relative to the workspace.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
+      with:
+        package_json_file: ${{ inputs.path }}/package.json
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+      with:
+        node-version: 24
+        package-manager-cache: false  # the artifact is deployed, so nothing restored from a cache goes into it
+    - name: Install
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: pnpm install --frozen-lockfile
+    - name: Verify
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: pnpm verify
+    - name: Build
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: |
+        pnpm build
+        [[ -n "$(ls -A out 2>/dev/null)" ]] || { echo "::error::pnpm build wrote nothing to out/"; exit 1; }

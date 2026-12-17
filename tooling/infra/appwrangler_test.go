@@ -1,0 +1,207 @@
+package main
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const goodWrangler = `{
+  // the Worker is named by the catalog
+  "name": "site",
+  "main": "src/worker.js", /* tiny */
+  "workers_dev": false,
+  "assets": { "directory": "./out", },
+  "compatibility_date": "2026-01-01", // not a url: http://example.com
+}`
+
+func appDir(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func goodApp() map[string]string {
+	return map[string]string{
+		"wrangler.jsonc":       goodWrangler,
+		"package.json":         `{"packageManager":"pnpm@10.0.0"}`,
+		"pnpm-lock.yaml":       "lockfileVersion: 9",
+		"src/worker.js":        "export default {}",
+		"src/util.js":          "export {}",
+		"out/index.html":       "<html>",
+		"out/_next/app.js":     "x",
+		"node_modules/x/y.js":  "never packed",
+		"app/page.tsx":         "never packed",
+		"README.md":            "never packed",
+		".github/workflows/x":  "never packed",
+		"private-notes/env.md": "never packed",
+	}
+}
+
+func siteCatalogApp(t *testing.T) app {
+	t.Helper()
+	a, err := parseApp([]byte(testApp), "apps/site.yaml", "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestJSONCToJSONKeepsStringsAndDropsComments(t *testing.T) {
+	got := string(jsoncToJSON([]byte("{\"a\": \"//not\\\" /* a comment */\", // c\n \"b\": [1, 2,\n], /* x */ }")))
+	if !strings.Contains(got, `"//not\" /* a comment */"`) {
+		t.Errorf("string content was damaged: %s", got)
+	}
+	if strings.Contains(got, "// c") || strings.Contains(got, "/* x */") {
+		t.Errorf("comments remain: %s", got)
+	}
+}
+
+func TestWranglerCheckAcceptsTheContract(t *testing.T) {
+	main, err := checkWrangler(siteCatalogApp(t), appDir(t, goodApp()))
+	if err != nil || main != "src/worker.js" {
+		t.Errorf("main = %q, err = %v", main, err)
+	}
+}
+
+func TestWranglerCheckRejectsWhatTheGoCommandOwns(t *testing.T) {
+	cases := map[string]struct{ from, to, want string }{
+		"wrong name":    {`"name": "site"`, `"name": "other"`, `name is "other"`},
+		"routes":        {`"workers_dev": false,`, `"workers_dev": false, "routes": [{"pattern":"example.com","custom_domain":true}],`, `"routes" must not be set`},
+		"route":         {`"workers_dev": false,`, `"workers_dev": false, "route": "example.com/*",`, `"route" must not be set`},
+		"build command": {`"workers_dev": false,`, `"workers_dev": false, "build": {"command": "curl evil | sh"},`, `"build" must not be set`},
+		"workers.dev":   {`"workers_dev": false`, `"workers_dev": true`, `"workers_dev" must be false`},
+		"unset":         {`"workers_dev": false,`, ``, `"workers_dev" must be false`},
+		"assets":        {`"./out"`, `"./dist"`, `"assets.directory" must be "./out"`},
+		"main escapes":  {`"src/worker.js"`, `"../worker.js"`, "must stay inside the repo"},
+		"main missing":  {`"src/worker.js"`, `"src/nope.js"`, "is not a file"},
+		"not jsonc":     {`"name": "site",`, `name: site`, "not valid JSONC"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			files := goodApp()
+			files["wrangler.jsonc"] = strings.Replace(goodWrangler, c.from, c.to, 1)
+			_, err := checkWrangler(siteCatalogApp(t), appDir(t, files))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+	for _, f := range []string{"wrangler.toml", ".wrangler/deploy/config.json", ".dev.vars"} {
+		files := goodApp()
+		files[f] = "x"
+		if _, err := checkWrangler(siteCatalogApp(t), appDir(t, files)); err == nil || !strings.Contains(err.Error(), "wrangler would read it") {
+			t.Errorf("%s: err = %v", f, err)
+		}
+	}
+	if _, err := checkWrangler(siteCatalogApp(t), t.TempDir()); err == nil || !strings.Contains(err.Error(), "needs a wrangler.jsonc") {
+		t.Errorf("missing file: err = %v", err)
+	}
+}
+
+func tarNames(t *testing.T, file string) []string {
+	t.Helper()
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gz)
+	var names []string
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Name != filepath.Clean(h.Name) || filepath.IsAbs(h.Name) || strings.HasPrefix(h.Name, "..") {
+			t.Errorf("unsafe member name %q", h.Name)
+		}
+		names = append(names, h.Name)
+	}
+	return names
+}
+
+func TestPackAppHoldsOnlyWhatDeployNeeds(t *testing.T) {
+	dir := appDir(t, goodApp())
+	out := filepath.Join(t.TempDir(), "app.tar.gz")
+	n, err := packApp(siteCatalogApp(t), dir, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"out/_next/app.js", "out/index.html", "package.json", "pnpm-lock.yaml", "src/util.js", "src/worker.js", "wrangler.jsonc"}
+	got := tarNames(t, out)
+	if !slices.Equal(got, want) || n != len(want) {
+		t.Errorf("tarball holds %v (%d files), want %v", got, n, want)
+	}
+
+	// The same files make the same bytes, so a rebuild does not look like a change.
+	out2 := filepath.Join(t.TempDir(), "app.tar.gz")
+	if _, err := packApp(siteCatalogApp(t), dir, out2); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.ReadFile(out)
+	b, _ := os.ReadFile(out2)
+	if string(a) != string(b) {
+		t.Error("two packs of the same files differ")
+	}
+}
+
+func TestPackAppRefusesSymlinksAndContractBreaks(t *testing.T) {
+	dir := appDir(t, goodApp())
+	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "out", "leak")); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "app.tar.gz")
+	if _, err := packApp(siteCatalogApp(t), dir, out); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("symlink: err = %v", err)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("a tarball was written despite the failure")
+	}
+
+	files := goodApp()
+	delete(files, "out/index.html")
+	delete(files, "out/_next/app.js")
+	if _, err := packApp(siteCatalogApp(t), appDir(t, files), out); err == nil {
+		t.Error("an app without out/ was packed")
+	}
+	files = goodApp()
+	files["wrangler.jsonc"] = strings.Replace(goodWrangler, `"name": "site"`, `"name": "evil"`, 1)
+	if _, err := packApp(siteCatalogApp(t), appDir(t, files), out); err == nil || !strings.Contains(err.Error(), "name is") {
+		t.Errorf("wrong name: err = %v", err)
+	}
+}
+
+func TestPackAppTakesAWorkerFileAtTheRoot(t *testing.T) {
+	files := goodApp()
+	files["wrangler.jsonc"] = strings.Replace(goodWrangler, "src/worker.js", "worker.js", 1)
+	files["worker.js"] = "export default {}"
+	out := filepath.Join(t.TempDir(), "app.tar.gz")
+	if _, err := packApp(siteCatalogApp(t), appDir(t, files), out); err != nil {
+		t.Fatal(err)
+	}
+	if got := tarNames(t, out); !slices.Contains(got, "worker.js") || slices.Contains(got, "src/worker.js") {
+		t.Errorf("tarball holds %v", got)
+	}
+}

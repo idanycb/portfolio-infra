@@ -20,6 +20,10 @@ import (
 
 const appsDir = "apps"
 
+// buildTemplates are the build.template values the central workflow can build:
+// each has a composite action at .github/app-templates/<name>/action.yml, and a test keeps both in step.
+var buildTemplates = []string{"next-static"}
+
 type appKind string
 
 const (
@@ -91,6 +95,9 @@ func (a app) validate(file, zone string) error {
 	}
 	if a.Build.Template == "" {
 		return errors.New("build.template is required")
+	}
+	if !slices.Contains(buildTemplates, a.Build.Template) {
+		return fmt.Errorf("build.template %q is not one of %s", a.Build.Template, strings.Join(buildTemplates, ", "))
 	}
 	inZone := func(host string) bool {
 		return host == strings.ToLower(zone) || strings.HasSuffix(host, "."+strings.ToLower(zone))

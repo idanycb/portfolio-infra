@@ -1,0 +1,270 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The Worker artifact contract between an app repo and the central workflow.
+//
+// The app repo root holds wrangler.jsonc with the catalog's Worker name, a `main` Worker source,
+// assets.directory "./out", workers_dev false, and no route, routes or build. The Go command owns
+// domains (infra app-add), and a `build.command` would run app code next to the deploy token.
+// The build job packs only what `wrangler deploy` needs and the deploy job checks the same rules
+// again after it unpacks, because the tarball crossed a job boundary.
+
+const wranglerFile = "wrangler.jsonc"
+
+// forbiddenWranglerKeys are top-level keys the deploy must not honor.
+var forbiddenWranglerKeys = []string{"route", "routes", "build", "site"}
+
+// implicitWranglerFiles are files wrangler reads on its own and that could change what it deploys.
+var implicitWranglerFiles = []string{"wrangler.toml", "wrangler.json", ".wrangler", ".dev.vars", ".env"}
+
+// lockfiles are copied when present. The deploy job installs nothing, so they are for the record.
+var lockfiles = []string{"pnpm-lock.yaml", "package-lock.json", "yarn.lock"}
+
+type wranglerConfig struct {
+	Name       string `json:"name"`
+	Main       string `json:"main"`
+	WorkersDev *bool  `json:"workers_dev"`
+	Assets     struct {
+		Directory string `json:"directory"`
+	} `json:"assets"`
+}
+
+// jsoncToJSON drops comments and trailing commas, the two things JSONC adds to JSON.
+func jsoncToJSON(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	inString, escaped := false, false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if inString {
+			out = append(out, c)
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+		switch {
+		case c == '"':
+			inString = true
+			out = append(out, c)
+		case c == '/' && i+1 < len(b) && b[i+1] == '/':
+			for i < len(b) && b[i] != '\n' {
+				i++
+			}
+			out = append(out, '\n')
+		case c == '/' && i+1 < len(b) && b[i+1] == '*':
+			end := bytes.Index(b[i+2:], []byte("*/"))
+			if end < 0 {
+				return append(out, b[i:]...) // unterminated: leave it for the JSON parser to reject
+			}
+			i += 2 + end + 1
+			out = append(out, ' ')
+		case c == '}' || c == ']':
+			j := len(out) - 1
+			for j >= 0 && (out[j] == ' ' || out[j] == '\t' || out[j] == '\n' || out[j] == '\r') {
+				j--
+			}
+			if j >= 0 && out[j] == ',' {
+				out[j] = ' '
+			}
+			out = append(out, c)
+		default:
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// checkWrangler reads dir/wrangler.jsonc and returns its cleaned `main` path.
+func checkWrangler(a app, dir string) (main string, err error) {
+	raw, err := os.ReadFile(filepath.Join(dir, wranglerFile))
+	if err != nil {
+		return "", fmt.Errorf("the app repo needs a %s at its root: %w", wranglerFile, err)
+	}
+	clean := jsoncToJSON(raw)
+	var cfg wranglerConfig
+	if err := json.Unmarshal(clean, &cfg); err != nil {
+		return "", fmt.Errorf("%s is not valid JSONC: %w", wranglerFile, err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(clean, &keys); err != nil {
+		return "", fmt.Errorf("%s is not valid JSONC: %w", wranglerFile, err)
+	}
+	var problems []string
+	if cfg.Name != a.Worker {
+		problems = append(problems, fmt.Sprintf("name is %q but the catalog's Worker for %s is %q", cfg.Name, a.Name, a.Worker))
+	}
+	for _, k := range forbiddenWranglerKeys {
+		if _, ok := keys[k]; ok {
+			problems = append(problems, fmt.Sprintf("%q must not be set: infra app-add owns domains and routes, and the deploy runs no build command", k))
+		}
+	}
+	if cfg.WorkersDev == nil || *cfg.WorkersDev {
+		problems = append(problems, `"workers_dev" must be false`)
+	}
+	if d := path.Clean(cfg.Assets.Directory); cfg.Assets.Directory == "" || d != "out" {
+		problems = append(problems, fmt.Sprintf(`"assets.directory" must be "./out", got %q`, cfg.Assets.Directory))
+	}
+	main = path.Clean(cfg.Main)
+	switch {
+	case cfg.Main == "":
+		problems = append(problems, `"main" must name the Worker source`)
+	case path.IsAbs(main) || main == ".." || strings.HasPrefix(main, "../"):
+		problems = append(problems, fmt.Sprintf(`"main" %q must stay inside the repo`, cfg.Main))
+	default:
+		if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(main))); err != nil || !fi.Mode().IsRegular() {
+			problems = append(problems, fmt.Sprintf(`"main" %q is not a file in the app repo`, cfg.Main))
+		}
+	}
+	for _, f := range implicitWranglerFiles {
+		if _, err := os.Lstat(filepath.Join(dir, f)); err == nil {
+			problems = append(problems, f+" is present, and wrangler would read it")
+		}
+	}
+	if len(problems) > 0 {
+		return "", fmt.Errorf("%s fails the app contract:\n  %s", wranglerFile, strings.Join(problems, "\n  "))
+	}
+	return main, nil
+}
+
+func findAppArg(name string) (app, error) {
+	cat, _, err := loadCatalogForConfig()
+	if err != nil {
+		return app{}, err
+	}
+	return cat.find(name)
+}
+
+// cmdWranglerCheck: infra wrangler-check APP DIR
+func cmdWranglerCheck(o opts) error {
+	if len(o.args) != 2 {
+		return errors.New("usage: infra wrangler-check APP DIR")
+	}
+	a, err := findAppArg(o.args[0])
+	if err != nil {
+		return err
+	}
+	if _, err := checkWrangler(a, o.args[1]); err != nil {
+		return err
+	}
+	okf("%s follows the app contract for Worker %s.", wranglerFile, a.Worker)
+	return nil
+}
+
+// cmdAppPack: infra app-pack APP DIR OUT.tar.gz
+func cmdAppPack(o opts) error {
+	if len(o.args) != 3 {
+		return errors.New("usage: infra app-pack APP DIR OUT.tar.gz")
+	}
+	a, err := findAppArg(o.args[0])
+	if err != nil {
+		return err
+	}
+	files, err := packApp(a, o.args[1], o.args[2])
+	if err != nil {
+		return err
+	}
+	okf("Packed %d file(s) into %s.", files, o.args[2])
+	return nil
+}
+
+// packApp writes the artifact tarball and returns how many files it holds. It holds, and only holds:
+//
+//	wrangler.jsonc, package.json, the lockfile (any of lockfiles), out/, and the Worker source
+//
+// The Worker source is the top-level entry of wrangler.jsonc's `main` (src/ for src/worker.ts, or the file itself).
+// The deploy job installs no dependencies, so a Worker that imports packages must vendor them under that entry.
+func packApp(a app, dir, outFile string) (int, error) {
+	main, err := checkWrangler(a, dir)
+	if err != nil {
+		return 0, err
+	}
+	roots := []string{wranglerFile, "package.json", "out", strings.SplitN(main, "/", 2)[0]}
+	for _, l := range lockfiles {
+		if _, err := os.Lstat(filepath.Join(dir, l)); err == nil {
+			roots = append(roots, l)
+		}
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, r := range roots {
+		if seen[r] {
+			continue
+		}
+		seen[r] = true
+		err := filepath.WalkDir(filepath.Join(dir, r), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			switch {
+			case d.Type()&fs.ModeSymlink != 0:
+				return fmt.Errorf("%s is a symlink, which the artifact does not carry", p)
+			case d.IsDir():
+				return nil
+			case !d.Type().IsRegular():
+				return fmt.Errorf("%s is not a regular file", p)
+			}
+			rel, err := filepath.Rel(dir, p)
+			if err != nil {
+				return err
+			}
+			names = append(names, filepath.ToSlash(rel))
+			return nil
+		})
+		if err != nil {
+			return 0, fmt.Errorf("pack %s: %w", r, err)
+		}
+	}
+	slices.Sort(names)
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, n := range names {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(n)))
+		if err != nil {
+			return 0, err
+		}
+		mode := int64(0o644)
+		if fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(n))); err == nil && fi.Mode()&0o111 != 0 {
+			mode = 0o755
+		}
+		// A fixed time and owner keep the tarball a function of the files, not of the build machine.
+		hdr := &tar.Header{Name: n, Mode: mode, Size: int64(len(b)), ModTime: time.Unix(0, 0), Format: tar.FormatPAX}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return 0, err
+		}
+		if _, err := tw.Write(b); err != nil {
+			return 0, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return 0, err
+	}
+	if err := gz.Close(); err != nil {
+		return 0, err
+	}
+	if err := os.WriteFile(outFile, buf.Bytes(), 0o644); err != nil {
+		return 0, err
+	}
+	return len(names), nil
+}

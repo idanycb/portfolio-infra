@@ -39,6 +39,10 @@ func init() {
 		{"cloudflare-apply", "[-y]", "Create the tunnel and set its ingress from cloudflare/cloudflare.yaml (asks first unless -y; asks for a per-run API token)", cmdCloudflareApply},
 		{"cloudflare-token", "[-y]", "Read a dashboard-created tunnel-only Cloudflare API token (hidden prompt or stdin), check it, store it as a new version in OCI Vault (the one token that persists, in Vault)", cmdCloudflareToken},
 		{"app-validate", "", "Validate every apps/*.yaml catalog file against cloudflare/cloudflare.yaml (offline, no token)", cmdAppValidate},
+		{"app-resolve", "APP", "Print repo, worker, kind and template of a catalog app as key=value lines for $GITHUB_OUTPUT (offline; the central workflow's validate job)", cmdAppResolve},
+		{"wrangler-check", "APP DIR", "Check DIR/wrangler.jsonc against the app contract: the catalog's Worker name, no routes or build command, assets in ./out (offline)", cmdWranglerCheck},
+		{"app-pack", "APP DIR OUT.tar.gz", "Check wrangler.jsonc, then pack what wrangler deploy needs into one tarball (offline; the central workflow's build job)", cmdAppPack},
+		{"github-app-rotate", "--key PEM --app-id ID", "Prove a GitHub App key works, then set it as INFRA_DISPATCH_APP_KEY (and the id as a variable) in every catalog app repo (laptop only)", cmdGitHubAppRotate},
 		{"app-add", "APP", "Onboard a catalog app on Cloudflare: Worker, custom domains, redirects, a rotated deploy token in the deploy-APP GitHub environment, then Worker secrets (asks for a per-run API token)", cmdAppAdd},
 		{"worker-secrets", "list|set|delete APP [KEY] [-y]", "List a Worker's secret names, set one (value at a hidden prompt) or delete one (asks for a per-run API token)", cmdWorkerSecrets},
 		{"functions-push", "", "Build the two function images for arm64 and push them to OCIR; prints the digest references for the tunnel-token stack", cmdFunctionsPush},
@@ -108,13 +112,16 @@ func usage() {
 		"  -c CLOUD    cloud of the stack (default oci)\n"+
 		"  -p PROFILE  OCI profile (default TERRAFORM; DEFAULT for Resource Manager stacks)\n"+
 		"  -r REGION   OCI region (default: the profile's region)\n"+
-		"  -y          approve without asking\n")
+		"  -y          approve without asking\n"+
+		"  --key FILE  private key file (github-app-rotate)\n"+
+		"  --app-id ID the GitHub App's numeric ID (github-app-rotate)\n")
 }
 
 // opts holds the flags every command shares and its positional arguments.
 type opts struct {
 	cloud, profile, region string
 	yes                    bool
+	key, appID             string // github-app-rotate
 	args                   []string
 }
 
@@ -127,6 +134,8 @@ func parseOpts(name string, args []string) (opts, error) {
 	fs.StringVar(&o.profile, "p", "", "OCI profile")
 	fs.StringVar(&o.region, "r", "", "OCI region")
 	fs.BoolVar(&o.yes, "y", false, "approve without asking")
+	fs.StringVar(&o.key, "key", "", "private key file")
+	fs.StringVar(&o.appID, "app-id", "", "GitHub App ID")
 	fs.Usage = usage
 	for {
 		if err := fs.Parse(args); err != nil {
