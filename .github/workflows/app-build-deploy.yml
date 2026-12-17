@@ -180,5 +180,5 @@ jobs:
           APP: ${{ inputs.app }}
           SHA: ${{ inputs.sha }}
         run: |
-          npx wrangler@4 deploy
+          npx --yes wrangler@4.175.0 deploy
           echo "Deployed $APP at $SHA." >> "$GITHUB_STEP_SUMMARY"
