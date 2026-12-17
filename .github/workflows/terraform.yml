@@ -4,7 +4,7 @@ on:
   pull_request:
     paths: &paths
       - terraform/**
-      - cmd/infra/**
+      - tooling/infra/**
       - go.mod
       - go.sum
       - .github/workflows/terraform.yml
@@ -100,7 +100,7 @@ jobs:
               fi ;;
           esac
           # Stacks that hold or create the credentials CI depends on. CI cannot even read their state.
-          local_only=" $(go run ./cmd/infra local-only-stacks | tr '\n' ' ') "
+          local_only=" $(go run ./tooling/infra local-only-stacks | tr '\n' ' ') "
           kept=()
           for s in "${deploy[@]}"; do
             if [[ "$local_only" == *" $s "* ]]; then
@@ -135,7 +135,7 @@ jobs:
           go-version-file: go.mod
       - env:
           STACK: ${{ matrix.stack }}
-        run: go run ./cmd/infra validate "$STACK"
+        run: go run ./tooling/infra validate "$STACK"
 
   deploy:
     name: Deploy ${{ matrix.stack }}
@@ -180,8 +180,8 @@ jobs:
       - name: Plan
         env:
           STACK: ${{ matrix.stack }}
-        run: go run ./cmd/infra plan "$STACK"
+        run: go run ./tooling/infra plan "$STACK"
       - name: Apply
         env:
           STACK: ${{ matrix.stack }}
-        run: go run ./cmd/infra apply "$STACK" -y
+        run: go run ./tooling/infra apply "$STACK" -y

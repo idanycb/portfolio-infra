@@ -1,7 +1,7 @@
 // Command infra is the operator CLI for this repository: Terraform stacks,
 // CI credentials and the cluster. Run it from the repository root:
 //
-//	go run ./cmd/infra help
+//	go run ./tooling/infra help
 package main
 
 import (
@@ -97,7 +97,7 @@ func dispatch(args []string) error {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, "Usage: go run ./cmd/infra <command> [flags]\n\n")
+	fmt.Fprint(os.Stderr, "Usage: go run ./tooling/infra <command> [flags]\n\n")
 	for _, c := range commands {
 		fmt.Fprintf(os.Stderr, "  %s%-20s%s %-26s %s\n", cCyan, c.name, cReset, c.args, c.help)
 	}

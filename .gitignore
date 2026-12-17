@@ -22,7 +22,7 @@ bootstrap/cloud-init.yaml
 # Temp files
 .cache/
 schemas/
-# go build ./cmd/infra output
+# go build ./tooling/infra output
 /infra
 
 # Claude Code local config, skills and worktrees
