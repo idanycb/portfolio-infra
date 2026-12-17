@@ -410,7 +410,7 @@ func TestCloudflareCheckNeedsOnlyReadPermissions(t *testing.T) {
 	a.writes = nil
 	giveToken(t, testToken)
 	stderr := captureStderr(t, func() { err = dispatch([]string{"cloudflare-apply", "-y"}) })
-	if err == nil || !strings.Contains(err.Error(), "Cloudflare Tunnel Write (account)") {
+	if err == nil || !strings.Contains(err.Error(), "Account › Cloudflare Tunnel › Edit") {
 		t.Errorf("apply with a read-only token: %v\n%s", err, stderr)
 	}
 }

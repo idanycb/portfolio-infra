@@ -202,7 +202,7 @@ func TestAskTokenFailsBeforeAnyOtherCallWhenAPermissionIsMissing(t *testing.T) {
 	if err == nil {
 		t.Fatal("a token without DNS Read and Cloudflare Tunnel Read passed")
 	}
-	for _, want := range []string{"DNS Read (zone example.com)", "Cloudflare Tunnel Read (account)", "2 permission(s)"} {
+	for _, want := range []string{"Zone › DNS › Read, with Zone Resources: Include › Specific zone › example.com", "Account › Cloudflare Tunnel › Read", "2 permission(s)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q:\n%v", want, err)
 		}
@@ -241,8 +241,8 @@ func TestAskTokenPrintsWhatTheCommandNeedsAndHowToMakeTheToken(t *testing.T) {
 	if c.accountID != testAccount || c.cfg.Zone != "example.com" {
 		t.Errorf("client = %+v", c.cfg)
 	}
-	for _, want := range []string{"infra cloudflare-apply needs", "Account API Tokens Read (account)", "Zone Read (zone example.com)", "DNS Read (zone example.com)",
-		"Cloudflare Tunnel Write (account)", "Manage Account > Account API Tokens", "expiry today", "client IP filter"} {
+	for _, want := range []string{"infra cloudflare-apply needs", "Account › Account API Tokens › Read", "Zone › Zone › Read, with Zone Resources: Include › Specific zone › example.com", "Zone › DNS › Read, with Zone Resources: Include › Specific zone › example.com",
+		"Account › Cloudflare Tunnel › Edit", "Manage Account > Account API Tokens", "expiry today", "client IP filter"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, stderr)
 		}
@@ -332,7 +332,7 @@ func TestAskTokenChecksTheZoneScope(t *testing.T) {
 	f.token = base
 	f.token.Policies = append(f.token.Policies, zoneGrant("zone-other")...)
 	_, _, err := asking(t, "check", needed)
-	if err == nil || !strings.Contains(err.Error(), "DNS Read (zone example.com)") {
+	if err == nil || !strings.Contains(err.Error(), "Zone › DNS › Read, with Zone Resources: Include › Specific zone › example.com") {
 		t.Errorf("a grant on another zone passed: %v", err)
 	}
 
@@ -544,7 +544,7 @@ func TestAskTokenReadsWorkerTagsForAWorkerScopedPermission(t *testing.T) {
 			PermissionGroups: []permGroup{{Name: permIndividualWorkers.name}}})
 	}
 	grant("blog") // keyed by name
-	if _, _, err := asking(t, "worker-secrets", needed); err == nil || !strings.Contains(err.Error(), "Individual Workers Editor (script blog)") {
+	if _, _, err := asking(t, "worker-secrets", needed); err == nil || !strings.Contains(err.Error(), "Individual Workers Editor on Worker blog") {
 		t.Errorf("a name-keyed token passed: %v", err)
 	}
 	grant("tag-blog")

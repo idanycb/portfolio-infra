@@ -292,14 +292,25 @@ func needs(perms ...permission) []need {
 	return out
 }
 
+// describe names a need the way the dashboard's token form shows it (category › item › level), since
+// the API group names ("DNS Read") appear nowhere in that form, plus the scope and the API name.
 func (n need) describe(zone string) string {
+	item, level := n.perm.name, ""
+	for suffix, lvl := range map[string]string{" Read": "Read", " Write": "Edit"} {
+		if strings.HasSuffix(item, suffix) {
+			item, level = strings.TrimSuffix(item, suffix), lvl
+		}
+	}
+	path := func(category string) string {
+		return strings.Join(slices.DeleteFunc([]string{category, item, level}, func(s string) bool { return s == "" }), " › ")
+	}
 	switch n.perm.scope {
 	case zoneScope:
-		return n.perm.name + " (zone " + zone + ")"
+		return fmt.Sprintf("%s, with Zone Resources: Include › Specific zone › %s  (API name %q)", path("Zone"), zone, n.perm.name)
 	case workerScriptScope:
-		return n.perm.name + " (script " + or(n.target, "?") + ")"
+		return fmt.Sprintf("%s on Worker %s  (API name %q)", n.perm.name, or(n.target, "?"), n.perm.name)
 	}
-	return n.perm.name + " (account)"
+	return fmt.Sprintf("%s  (API name %q)", path("Account"), n.perm.name)
 }
 
 // withImplied adds what askToken itself needs: the token's own policy, and the zone lookup when a zone permission is wanted.
