@@ -272,10 +272,10 @@ var (
 	permTunnelRead     = permission{"Cloudflare Tunnel Read", "efea2ab8357b47888938f101ae5e053f", accountScope}
 	permTunnelWrite    = permission{"Cloudflare Tunnel Write", "", accountScope}
 	permZeroTrustRead  = permission{"Zero Trust Read", "3f376c8e6f764a938b848bd01c8995c4", accountScope}
-	permAppsRead       = permission{"Access: Apps and Policies Read", "", accountScope}
-	permAppsWrite      = permission{"Access: Apps and Policies Write", "", accountScope}
-	permSvcTokensRead  = permission{"Access: Service Tokens Read", "", accountScope}
-	permSvcTokensWrite = permission{"Access: Service Tokens Write", "", accountScope}
+	permAppsRead       = permission{"Access: Apps and Policies Read", "7ea222f6d5064cfa89ea366d7c1fee89", accountScope}
+	permAppsWrite      = permission{"Access: Apps and Policies Write", "1e13c5124ca64b72b1969a67e8829049", accountScope}
+	permSvcTokensRead  = permission{"Access: Service Tokens Read", "91f7ce32fa614d73b7e1fc8f0e78582b", accountScope}
+	permSvcTokensWrite = permission{"Access: Service Tokens Write", "a1c0fec57cf94af79479a6d827fa518c", accountScope}
 )
 
 // need is one permission a command requires. target names the Workers script of a workerScriptScope
