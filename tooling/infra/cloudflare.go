@@ -264,13 +264,13 @@ type checkResult struct {
 	result
 }
 
-func checkCloudflare(cfg cfConfig, st cfState) []checkResult {
+func checkCloudflare(cfg cfConfig, st cfState, apps map[string]bool) []checkResult {
 	return []checkResult{
 		{fmt.Sprintf("zone: %s is active", cfg.Zone), checkZone(cfg, st)},
 		{"zero trust: Access is enabled", checkZeroTrust(st)},
 		{fmt.Sprintf("tunnel: exactly one remotely managed tunnel named %s", cfg.Tunnel.Name), checkTunnel(cfg, st)},
 		{"tunnel: ingress matches " + cloudflareFile, checkIngress(cfg, st)},
-		{"dns: every record is declared in " + cloudflareFile + " or is an app CNAME to the tunnel, and every declared record exists", checkDNS(cfg, st)},
+		{"dns: every record is declared in " + cloudflareFile + ", an app CNAME to the tunnel or a Worker app hostname, and every declared record exists", checkDNS(cfg, st, apps)},
 	}
 }
 
@@ -402,7 +402,10 @@ func boolInt(b bool) int {
 	return 0
 }
 
-func checkDNS(cfg cfConfig, st cfState) result {
+// checkDNS compares the zone's records with cloudflare.yaml. apps holds the hostnames the app
+// catalog gives to Workers: Cloudflare creates a proxied record for a custom domain and
+// app-add makes one for a redirect source, and they are the site's own, never to be deleted.
+func checkDNS(cfg cfConfig, st cfState, apps map[string]bool) result {
 	owned := map[string]bool{} // targets of the app CNAMEs that may point at the tunnel
 	for _, t := range st.Tunnels {
 		owned[t.ID+".cfargotunnel.com"] = true
@@ -412,12 +415,14 @@ func checkDNS(cfg cfConfig, st cfState) result {
 		return cmp.Or(compareRecords(a.dnsRecord, b.dnsRecord), strings.Compare(a.ID, b.ID))
 	})
 
-	var lines, apps []string
+	var lines, cnames, workers []string
 	for _, r := range live {
 		switch {
 		case slices.ContainsFunc(cfg.DNS, func(d dnsRecord) bool { return d.matches(r.dnsRecord) }):
 		case strings.EqualFold(r.Type, "CNAME") && r.Proxied && owned[normContent("CNAME", r.Content)]:
-			apps = append(apps, strings.ToLower(r.Name))
+			cnames = append(cnames, strings.ToLower(r.Name))
+		case r.Proxied && apps[strings.ToLower(r.Name)]:
+			workers = append(workers, strings.ToLower(r.Name))
 		default:
 			lines = append(lines, "unexpected: "+r.dnsRecord.String(),
 				fmt.Sprintf("    delete record %s in the dashboard (%s > DNS > Records), or: curl -X DELETE -H \"Authorization: Bearer $TOKEN\" %s/client/v4/zones/%s/dns_records/%s",
@@ -436,8 +441,11 @@ func checkDNS(cfg cfConfig, st cfState) result {
 		return fail(lines...)
 	}
 	out := []string{fmt.Sprintf("%d declared record(s) present", len(declared))}
-	if len(apps) > 0 {
-		out = append(out, fmt.Sprintf("%d app CNAME(s) to the tunnel: %s", len(apps), strings.Join(apps, ", ")))
+	if len(cnames) > 0 {
+		out = append(out, fmt.Sprintf("%d app CNAME(s) to the tunnel: %s", len(cnames), strings.Join(cnames, ", ")))
+	}
+	if len(workers) > 0 {
+		out = append(out, fmt.Sprintf("%d Worker app record(s): %s", len(workers), strings.Join(workers, ", ")))
 	}
 	return pass(out...)
 }
@@ -529,11 +537,15 @@ func cmdCloudflareCheck(o opts) error {
 		return err
 	}
 	cfg := c.cfg
+	cat, err := loadCatalog(cfg.Zone)
+	if err != nil {
+		return err
+	}
 	st, err := readCloudflareState(c, cfg)
 	if err != nil {
 		return err
 	}
-	if failed := printChecks(checkCloudflare(cfg, st)); failed > 0 {
+	if failed := printChecks(checkCloudflare(cfg, st, cat.hosts())); failed > 0 {
 		return exitCode(1)
 	}
 	return nil
@@ -559,6 +571,10 @@ func cmdCloudflareApply(o opts) error {
 		return err
 	}
 	cfg := c.cfg
+	cat, err := loadCatalog(cfg.Zone)
+	if err != nil {
+		return err
+	}
 	st, err := readCloudflareState(c, cfg)
 	if err != nil {
 		return err
@@ -589,7 +605,7 @@ func cmdCloudflareApply(o opts) error {
 	if err != nil {
 		return err
 	}
-	failed := printChecks(checkCloudflare(cfg, st))
+	failed := printChecks(checkCloudflare(cfg, st, cat.hosts()))
 	left, err := planCloudflare(cfg, st)
 	if err != nil {
 		return err

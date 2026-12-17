@@ -69,7 +69,7 @@ func allText(r checkResult) string { return r.label + "\n" + strings.Join(r.line
 
 func TestCheckPassesOnAMatchingAccount(t *testing.T) {
 	cfg := mustConfig(t)
-	rs := checkCloudflare(cfg, goodState(cfg))
+	rs := checkCloudflare(cfg, goodState(cfg), nil)
 	if len(rs) != 5 {
 		t.Fatalf("got %d checks, want 5", len(rs))
 	}
@@ -102,7 +102,7 @@ func TestCheckFlagsEachProblemOnItsOwnCheck(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			st := goodState(cfg)
 			c.mutate(&st)
-			rs := checkCloudflare(cfg, st)
+			rs := checkCloudflare(cfg, st, nil)
 			got := failing(rs)
 			if len(got) != len(c.want) {
 				t.Fatalf("failing = %v, want prefixes %v", got, c.want)
@@ -133,10 +133,33 @@ func TestCheckAcceptsAppCNAMEsToTheTunnel(t *testing.T) {
 		liveRecord{"a2", dnsRecord{"CNAME", "bad.example.com", "tun-1.cfargotunnel.com", false}},  // not proxied
 		liveRecord{"a3", dnsRecord{"CNAME", "other.example.com", "tun-9.cfargotunnel.com", true}}, // another tunnel
 	)
-	dns := checkCloudflare(cfg, st)[4]
+	dns := checkCloudflare(cfg, st, nil)[4]
 	text := allText(dns)
 	if dns.ok || strings.Contains(text, "dns_records/a1") || !strings.Contains(text, "dns_records/a2") || !strings.Contains(text, "dns_records/a3") {
 		t.Errorf("dns check:\n%s", text)
+	}
+}
+
+func TestCheckAcceptsTheWorkerAppRecordsOfTheCatalog(t *testing.T) {
+	cfg := mustConfig(t)
+	st := goodState(cfg)
+	st.DNS = append(st.DNS,
+		liveRecord{"w1", dnsRecord{"AAAA", "example.com", "100::", true}},         // a custom domain's record, beside the SPF TXT
+		liveRecord{"w2", dnsRecord{"A", "WWW.example.com", "192.0.2.1", true}},    // a redirect source, any type
+		liveRecord{"w3", dnsRecord{"AAAA", "other.example.com", "100::", true}},   // not in the catalog
+		liveRecord{"w4", dnsRecord{"AAAA", "static.example.com", "100::", false}}, // in the catalog, but not proxied
+	)
+	apps := map[string]bool{"example.com": true, "www.example.com": true, "static.example.com": true}
+	dns := checkCloudflare(cfg, st, apps)[4]
+	text := allText(dns)
+	if dns.ok || strings.Contains(text, "dns_records/w1") || strings.Contains(text, "dns_records/w2") ||
+		!strings.Contains(text, "dns_records/w3") || !strings.Contains(text, "dns_records/w4") {
+		t.Errorf("dns check:\n%s", text)
+	}
+	st.DNS = st.DNS[:5]
+	dns = checkCloudflare(cfg, st, apps)[4]
+	if !dns.ok || !strings.Contains(allText(dns), "2 Worker app record(s): example.com, www.example.com") {
+		t.Errorf("dns check:\n%s", allText(dns))
 	}
 }
 
@@ -155,7 +178,7 @@ func TestCheckOutputIsIdenticalForIdenticalState(t *testing.T) {
 	b.Tunnels = []cfTunnel{{ID: "tun-0", Name: "portfolio"}, b.Tunnels[0]}
 	render := func(st cfState) string {
 		var sb strings.Builder
-		for _, r := range checkCloudflare(cfg, st) {
+		for _, r := range checkCloudflare(cfg, st, nil) {
 			sb.WriteString(allText(r) + "\n")
 		}
 		return sb.String()
@@ -488,7 +511,7 @@ func TestReadStatePagesThroughTheDNSRecords(t *testing.T) {
 	if err != nil || len(st.DNS) != 3 {
 		t.Fatalf("%d records, %v", len(st.DNS), err)
 	}
-	if f := failing(checkCloudflare(cfg, st)); len(f) > 0 {
+	if f := failing(checkCloudflare(cfg, st, nil)); len(f) > 0 {
 		t.Errorf("failing: %v", f)
 	}
 }
