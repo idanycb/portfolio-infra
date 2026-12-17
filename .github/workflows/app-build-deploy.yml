@@ -24,6 +24,13 @@ on:
 
 permissions: {}
 
+# One run per app. A newer dispatch cancels an older run still in progress, so two quick pushes
+# can't finish out of order and leave the older commit deployed. A run cancelled during
+# `wrangler deploy` is harmless: the newer run deploys after it.
+concurrency:
+  group: app-build-deploy-${{ inputs.app }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     name: Validate ${{ inputs.app }}
@@ -132,9 +139,6 @@ jobs:
     permissions:
       contents: read
       attestations: read
-    concurrency:
-      group: deploy-${{ inputs.app }}
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
