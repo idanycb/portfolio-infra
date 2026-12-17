@@ -83,6 +83,10 @@ func newFakeCF(t *testing.T) *fakeCF {
 			}
 			f.fail(w, 401, 1000, "Invalid API Token")
 		case "/accounts/" + testAccount + "/tokens/tok1":
+			if r.Method != http.MethodGet && f.fallback != nil {
+				f.fallback(w, r)
+				return
+			}
 			f.reply(w, f.token)
 		case "/accounts/" + testAccount + "/tokens/permission_groups":
 			f.reply(w, f.groups)
