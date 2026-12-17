@@ -171,7 +171,10 @@ func newKeyEnv(t *testing.T, files map[string]string) *keyEnv {
 func (e *keyEnv) run(t *testing.T, appID string) (stdout, stderr string, err error) {
 	t.Helper()
 	stderr = captureStderr(t, func() {
-		stdout = captureStdout(t, func() { err = cmdGitHubAppRotate(opts{key: e.keyFile, appID: appID}) })
+		old := dispatchAppID
+		dispatchAppID = appID
+		defer func() { dispatchAppID = old }()
+		stdout = captureStdout(t, func() { err = cmdGitHubAppRotate(opts{key: e.keyFile}) })
 	})
 	return
 }
@@ -264,8 +267,7 @@ func TestRotateStopsBeforeTouchingAnyRepo(t *testing.T) {
 		"too many repos": {"4242", func(e *keyEnv) {
 			e.api.repos = []string{"idanycb/portfolio-infra", "idanycb/Portfolio"}
 		}, "only on idanycb/portfolio-infra"},
-		"not installed":       {"4242", func(e *keyEnv) { e.api.repos = nil }, "only on idanycb/portfolio-infra"},
-		"app id not a number": {"abc", func(e *keyEnv) {}, "numeric"},
+		"not installed": {"4242", func(e *keyEnv) { e.api.repos = nil }, "only on idanycb/portfolio-infra"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -334,8 +336,8 @@ func TestRotateRefusesInCI(t *testing.T) {
 }
 
 func TestParseOptsTakesTheRotateFlags(t *testing.T) {
-	o, err := parseOpts("github-app-rotate", []string{"--key", "/tmp/k.pem", "--app-id", "7"})
-	if err != nil || o.key != "/tmp/k.pem" || o.appID != "7" {
+	o, err := parseOpts("github-app-rotate", []string{"--key", "/tmp/k.pem"})
+	if err != nil || o.key != "/tmp/k.pem" {
 		t.Errorf("opts = %+v, err = %v", o, err)
 	}
 }

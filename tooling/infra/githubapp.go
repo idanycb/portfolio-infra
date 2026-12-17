@@ -15,13 +15,12 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 )
 
-// infra github-app-rotate --key PEM --app-id ID: the GitHub App's private key is a secret in every
+// infra github-app-rotate --key PEM: the GitHub App's private key is a secret in every
 // catalog app repo, and each app's trigger workflow mints a short-lived token from it to dispatch
 // the central build. This command proves a new key works and distributes it.
 //
@@ -36,7 +35,9 @@ const (
 // githubAPI is a variable so tests can serve a fake.
 var githubAPI = "https://api.github.com"
 
-var appIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
+// dispatchAppID is the dispatch GitHub App's numeric ID (not secret, shown on its settings page).
+// The App itself is permanent; only its private key rotates. A variable so tests can change it.
+var dispatchAppID = "6259797"
 
 func cmdGitHubAppRotate(o opts) error {
 	if inCI() {
@@ -45,11 +46,8 @@ func cmdGitHubAppRotate(o opts) error {
 	if len(o.args) > 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(o.args, " "))
 	}
-	if o.key == "" || o.appID == "" {
-		return errors.New("usage: infra github-app-rotate --key PEM_FILE --app-id ID")
-	}
-	if !appIDPattern.MatchString(o.appID) {
-		return fmt.Errorf("--app-id %q must be the App's numeric ID (shown on its settings page)", o.appID)
+	if o.key == "" {
+		return errors.New("usage: infra github-app-rotate --key PEM_FILE")
 	}
 	pemBytes, err := os.ReadFile(o.key)
 	if err != nil {
@@ -72,16 +70,16 @@ func cmdGitHubAppRotate(o opts) error {
 	}
 
 	logf("Checking the key against GitHub")
-	info, err := proveAppKey(key, o.appID)
+	info, err := proveAppKey(key, dispatchAppID)
 	if err != nil {
 		return err
 	}
-	okf("The key signs for App %s (%s), installed on %s with only Actions: write.", info.Name, o.appID, centralRepo)
+	okf("The key signs for App %s (%s), installed on %s with only Actions: write.", info.Name, dispatchAppID, centralRepo)
 
 	logf("Distributing the key to %d repo(s)", len(repos))
 	var updated, failed []string
 	for _, r := range repos {
-		if err := setDispatchCredentials(r, string(pemBytes), o.appID); err != nil {
+		if err := setDispatchCredentials(r, string(pemBytes), dispatchAppID); err != nil {
 			warnf("%s: %v", r, redactKey(err.Error(), string(pemBytes)))
 			failed = append(failed, r)
 			continue
@@ -225,7 +223,7 @@ func proveAppKey(key *rsa.PrivateKey, appID string) (appInfo, error) {
 		return info, fmt.Errorf("GitHub does not accept this key for the App: %w", err)
 	}
 	if fmt.Sprint(info.ID) != appID {
-		return info, fmt.Errorf("--app-id is %s but this key belongs to App %d (%s)", appID, info.ID, info.Name)
+		return info, fmt.Errorf("dispatchAppID in githubapp.go is %s but this key belongs to App %d (%s)", appID, info.ID, info.Name)
 	}
 	var inst struct {
 		ID int64 `json:"id"`
