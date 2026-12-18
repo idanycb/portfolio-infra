@@ -201,9 +201,9 @@ func TestAskTokenFailsBeforeAnyOtherCallWhenAPermissionIsMissing(t *testing.T) {
 	f.token = tokenWith(testExpiry, "203.0.113.7", needs(permTokensRead, permZoneRead, permZeroTrustRead)...)
 	_, stderr, err := asking(t, "cloudflare-check", cloudflareCheckNeeds)
 	if err == nil {
-		t.Fatal("a token without DNS Read, Cloudflare Tunnel Read and Workers Routes Read passed")
+		t.Fatal("a token without DNS Read, Cloudflare Tunnel Read, Workers Routes Read and Access Apps Read passed")
 	}
-	for _, want := range []string{"Zone › DNS › Read, with Zone Resources: Include › All zones from an account (or Specific zone › example.com)", "Account › Cloudflare Tunnel › Read", "Zone › Workers Routes › Read", "3 permission(s)"} {
+	for _, want := range []string{"Zone › DNS › Read, with Zone Resources: Include › All zones from an account (or Specific zone › example.com)", "Account › Cloudflare Tunnel › Read", "Zone › Workers Routes › Read", "Account › Access: Apps and Policies › Read", "4 permission(s)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q:\n%v", want, err)
 		}

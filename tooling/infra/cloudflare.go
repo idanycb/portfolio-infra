@@ -125,6 +125,64 @@ type cfState struct {
 	Ingress            []ingressRule
 	DNS                []liveRecord
 	Routes             []workerRoute // the zone's Worker routes
+	AccessHosts        []string      // hostnames the account's Access apps cover, lowercase and without a path
+}
+
+// accessApp is the part of an Access application that says which hostnames it covers.
+type accessApp struct {
+	Type              string   `json:"type"`
+	Domain            string   `json:"domain"`
+	SelfHostedDomains []string `json:"self_hosted_domains"`
+	Destinations      []struct {
+		Type string `json:"type"`
+		URI  string `json:"uri"`
+	} `json:"destinations"`
+}
+
+// hosts lists the public hostnames the app covers. A bookmark or launcher entry has a domain but guards nothing.
+func (a accessApp) hosts() []string {
+	switch a.Type {
+	case "bookmark", "app_launcher", "warp", "dash_sso", "saas":
+		return nil
+	}
+	var out []string
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if i := strings.Index(s, "://"); i >= 0 {
+			s = s[i+3:]
+		}
+		s, _, _ = strings.Cut(s, "/")
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	add(a.Domain)
+	for _, d := range a.SelfHostedDomains {
+		add(d)
+	}
+	for _, d := range a.Destinations {
+		if d.Type == "" || d.Type == "public" {
+			add(d.URI)
+		}
+	}
+	return out
+}
+
+// accessCovers reports whether an Access host list covers name: the same hostname, or a
+// wildcard `*.<suffix>` with exactly one label in place of the star.
+func accessCovers(hosts []string, name string) bool {
+	name = strings.ToLower(name)
+	for _, h := range hosts {
+		if h == name {
+			return true
+		}
+		if suffix, ok := strings.CutPrefix(h, "*."); ok {
+			if label, ok := strings.CutSuffix(name, "."+suffix); ok && label != "" && !strings.Contains(label, ".") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // workerRoute is one entry of GET /zones/{id}/workers/routes. An empty Script is a "none" route,
@@ -266,6 +324,13 @@ func readCloudflareState(c *cfClient, cfg cfConfig) (cfState, error) {
 	if st.Routes, err = listAll[workerRoute](c, "/zones/"+st.ZoneID+"/workers/routes", nil); err != nil {
 		return st, fmt.Errorf("list Worker routes: %w", err)
 	}
+	apps, err := listAll[accessApp](c, c.account("/access/apps"), nil)
+	if err != nil {
+		return st, fmt.Errorf("list Access apps (does the token have %s?): %w", permAppsRead.name, err)
+	}
+	for _, a := range apps {
+		st.AccessHosts = append(st.AccessHosts, a.hosts()...)
+	}
 	return st, nil
 }
 
@@ -284,7 +349,7 @@ func checkCloudflare(cfg cfConfig, st cfState, hosts map[string]string) []checkR
 		{"zero trust: Access is enabled", checkZeroTrust(st)},
 		{fmt.Sprintf("tunnel: exactly one remotely managed tunnel named %s", cfg.Tunnel.Name), checkTunnel(cfg, st)},
 		{"tunnel: ingress matches " + cloudflareFile, checkIngress(cfg, st)},
-		{"dns: every record is declared in " + cloudflareFile + ", an app CNAME to the tunnel or a Worker app hostname, and every declared record exists", checkDNS(cfg, st, hosts)},
+		{"dns: every record is declared in " + cloudflareFile + ", an app CNAME to the tunnel behind an Access app (or a catalog hostname) or a Worker app hostname, no echo-smoke leftover, and every declared record exists", checkDNS(cfg, st, hosts)},
 		{"worker routes: no route sends a catalog hostname to another Worker", checkWorkerRoutes(cfg, st, hosts)},
 	}
 }
@@ -430,18 +495,29 @@ func checkDNS(cfg cfConfig, st cfState, apps map[string]string) result {
 		return cmp.Or(compareRecords(a.dnsRecord, b.dnsRecord), strings.Compare(a.ID, b.ID))
 	})
 
+	// The tunnel's ingress is a wildcard, so a proxied CNAME to the tunnel is public unless an Access app covers it.
+	deleteHint := func(r liveRecord) string {
+		return fmt.Sprintf("    delete record %s in the dashboard (%s > DNS > Records), or: curl -X DELETE -H \"Authorization: Bearer $TOKEN\" %s/client/v4/zones/%s/dns_records/%s",
+			r.ID, cfg.Zone, cloudflareOrigin, st.ZoneID, r.ID)
+	}
+	smokeHost := smokeHostLabel + "." + strings.ToLower(cfg.Zone)
 	var lines, cnames, workers []string
 	for _, r := range live {
+		name := strings.ToLower(r.Name)
 		switch {
+		case name == smokeHost:
+			lines = append(lines, "leftover of infra smoke: "+r.dnsRecord.String(), deleteHint(r))
 		case slices.ContainsFunc(cfg.DNS, func(d dnsRecord) bool { return d.matches(r.dnsRecord) }):
 		case strings.EqualFold(r.Type, "CNAME") && r.Proxied && owned[normContent("CNAME", r.Content)]:
-			cnames = append(cnames, strings.ToLower(r.Name))
-		case r.Proxied && apps[strings.ToLower(r.Name)] != "":
-			workers = append(workers, strings.ToLower(r.Name))
+			if apps[name] == "" && !accessCovers(st.AccessHosts, name) {
+				lines = append(lines, "public: "+r.dnsRecord.String()+" is reachable through the tunnel and no Access app covers it", deleteHint(r))
+				continue
+			}
+			cnames = append(cnames, name)
+		case r.Proxied && apps[name] != "":
+			workers = append(workers, name)
 		default:
-			lines = append(lines, "unexpected: "+r.dnsRecord.String(),
-				fmt.Sprintf("    delete record %s in the dashboard (%s > DNS > Records), or: curl -X DELETE -H \"Authorization: Bearer $TOKEN\" %s/client/v4/zones/%s/dns_records/%s",
-					r.ID, cfg.Zone, cloudflareOrigin, st.ZoneID, r.ID))
+			lines = append(lines, "unexpected: "+r.dnsRecord.String(), deleteHint(r))
 		}
 	}
 
@@ -595,7 +671,7 @@ func executeCloudflare(c *cfClient, cfg cfConfig, st cfState, actions []cfAction
 
 // What each command needs from its token. DNS Read and the rest are zone-scoped to cloudflare.yaml's zone.
 var (
-	cloudflareCheckNeeds = needs(permZoneRead, permZeroTrustRead, permTunnelRead, permDNSRead, permWorkersRoutesRead)
+	cloudflareCheckNeeds = needs(permZoneRead, permZeroTrustRead, permTunnelRead, permDNSRead, permWorkersRoutesRead, permAppsRead)
 	cloudflareApplyNeeds = append(slices.Clone(cloudflareCheckNeeds), need{perm: permTunnelWrite})
 )
 
