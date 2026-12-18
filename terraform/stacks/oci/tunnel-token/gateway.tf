@@ -28,8 +28,8 @@ resource "oci_apigateway_gateway" "this" {
   compartment_id             = local.delivery_compartment_id
   display_name               = "tunnel-token-gateway"
   endpoint_type              = "PRIVATE"
-  subnet_id                  = local.network.subnet_ids.functions
-  network_security_group_ids = [local.network.nsg_ids.tunnel_gateway]
+  subnet_id                  = data.oci_core_subnet.functions.id
+  network_security_group_ids = [data.oci_core_network_security_group.tunnel_gateway.id]
   freeform_tags              = local.tags
 }
 
