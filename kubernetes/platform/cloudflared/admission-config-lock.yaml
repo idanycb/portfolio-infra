@@ -3,7 +3,8 @@
 # holds the pod specs the cloudflared-pod-spec and tunnel-token-watcher-pod-spec policies enforce. Anyone who can
 # update ConfigMaps here could point the host elsewhere or rewrite the expected specs, so create, update and delete
 # are denied unless the request comes from the Argo CD application controller (which applies them from git). The
-# namespace and garbage collectors may delete them, so removing the namespace cannot get stuck.
+# namespace and garbage collectors may delete them (as their own service accounts, or as kube-controller-manager
+# when it runs without per-controller credentials), so removing the namespace cannot get stuck.
 # Break-glass: a cluster-admin deletes the binding.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -31,7 +32,8 @@ spec:
         request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller' ||
         (request.operation == 'DELETE' && request.userInfo.username in [
           'system:serviceaccount:kube-system:namespace-controller',
-          'system:serviceaccount:kube-system:generic-garbage-collector'])
+          'system:serviceaccount:kube-system:generic-garbage-collector',
+          'system:kube-controller-manager'])
       message: "The tunnel-token-endpoint and cloudflared-pod-spec ConfigMaps are managed by Argo CD from git; change them there."
 ---
 apiVersion: admissionregistration.k8s.io/v1
