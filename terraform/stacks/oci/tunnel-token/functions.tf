@@ -13,8 +13,8 @@ resource "oci_functions_application" "rotate" {
   compartment_id             = local.tunnel_compartment_id
   display_name               = "tunnel-rotate"
   shape                      = "GENERIC_ARM"
-  subnet_ids                 = [local.network.subnet_ids.functions]
-  network_security_group_ids = [local.network.nsg_ids.tunnel_functions]
+  subnet_ids                 = [data.oci_core_subnet.functions.id]
+  network_security_group_ids = [data.oci_core_network_security_group.tunnel_functions.id]
   freeform_tags              = local.tags
 }
 
@@ -22,8 +22,8 @@ resource "oci_functions_application" "delivery" {
   compartment_id             = local.delivery_compartment_id
   display_name               = "tunnel-delivery"
   shape                      = "GENERIC_ARM"
-  subnet_ids                 = [local.network.subnet_ids.functions]
-  network_security_group_ids = [local.network.nsg_ids.tunnel_functions]
+  subnet_ids                 = [data.oci_core_subnet.functions.id]
+  network_security_group_ids = [data.oci_core_network_security_group.tunnel_functions.id]
   freeform_tags              = local.tags
 }
 
@@ -37,11 +37,11 @@ resource "oci_functions_function" "rotate" {
   freeform_tags      = local.tags
 
   # The function finds its secrets by name inside this vault and compartment. CLUSTER_EGRESS_IP is the one
-  # public IP legitimate connectors connect from; the function evicts any connector that doesn't.
+  # public IP legitimate connectors connect from (looked up in OCI, not read from remote state); the function evicts any connector that doesn't.
   config = {
     VAULT_ID              = oci_kms_vault.this.id
     SECRET_COMPARTMENT_ID = local.tunnel_compartment_id
-    CLUSTER_EGRESS_IP     = local.network.nat_gateway_public_ip
+    CLUSTER_EGRESS_IP     = local.nat_gateway_public_ip
   }
 }
 
