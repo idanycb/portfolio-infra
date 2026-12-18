@@ -2,7 +2,8 @@
 # trigger workflow (tooling/templates/app-trigger.yml), which holds the dispatch GitHub App's key.
 #
 #   validate  no secrets  the app is in the catalog; the SHA is on main of the catalog's repo
-#   build     no secrets  checks out that SHA, builds with the app's template, attests the tarball
+#   build     no secrets  checks out that SHA, builds with the app's template, packs the tarball
+#   attest    no app code  signs build provenance for the tarball (the only job with id-token: write)
 #   deploy    deploy-<app> environment  verifies the attestation, checks wrangler.jsonc, wrangler deploy
 #
 # Inputs reach the shell only through env:, never by interpolation into a script.
@@ -89,8 +90,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -123,9 +122,6 @@ jobs:
         run: |
           mkdir -p ../dist
           go run ./tooling/infra app-pack "$APP" ../app ../dist/app.tar.gz
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-path: dist/app.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: app-build
@@ -133,9 +129,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The build job runs app code, so it gets no id-token. This job runs none and signs what build uploaded.
+  attest:
+    name: Attest ${{ inputs.app }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: app-build
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: dist/app.tar.gz
+
   deploy:
     name: Deploy ${{ inputs.app }}
-    needs: [validate, build]
+    needs: [validate, build, attest]
     runs-on: ubuntu-latest
     environment: deploy-${{ inputs.app }}
     permissions:
