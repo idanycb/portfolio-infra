@@ -312,7 +312,7 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 	var errs []string
 	pods := map[string][]map[string]string{}
 	namespaces := map[string]map[string]string{}
-	var workloads, policies []located
+	var workloads, policies, quotas []located
 	var podSpecParams obj
 	for ns, labels := range externalNamespaces {
 		namespaces[ns] = maps.Clone(labels)
@@ -351,6 +351,8 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 					pods[docNS] = append(pods[docNS], strMap(meta["labels"]))
 				case kind == "NetworkPolicy":
 					policies = append(policies, located{app.Name, doc, docNS})
+				case kind == "ResourceQuota":
+					quotas = append(quotas, located{app.Name, doc, docNS})
 				case kind == "ConfigMap" && docNS == cloudflaredNamespace && str(m(doc, "metadata")["name"]) == cloudflaredSpecConfigMap:
 					podSpecParams = doc
 				case kind == "Namespace":
@@ -418,6 +420,15 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		})
 		if !found {
 			errs = append(errs, fmt.Sprintf("netpol: namespace %s has no default-deny for Ingress and Egress", ns))
+		}
+	}
+
+	// 3c. Every dev-* namespace caps its pod count with a ResourceQuota.
+	for _, ns := range nsNames {
+		if strings.HasPrefix(ns, "dev-") && !slices.ContainsFunc(quotas, func(q located) bool {
+			return q.ns == ns && m(q.doc, "spec", "hard")["pods"] != nil
+		}) {
+			errs = append(errs, fmt.Sprintf("quota: namespace %s has no ResourceQuota that caps pods", ns))
 		}
 	}
 

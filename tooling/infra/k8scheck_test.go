@@ -89,6 +89,11 @@ kind: NetworkPolicy
 metadata: {name: default-deny}
 spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
 `
+	quota = `
+kind: ResourceQuota
+metadata: {name: q}
+spec: {hard: {pods: "10"}}
+`
 )
 
 func checkApp(t *testing.T, ns string, labels map[string]string, docs ...string) []string {
@@ -120,7 +125,7 @@ func TestNamespacesMustEnforceRestricted(t *testing.T) {
 		want   []string // substrings, one error each; nil means no psa or netpol error
 	}{
 		"unlabelled":           {"app-x", nil, []string{restrictedPod}, []string{"psa: namespace app-x does not enforce", "netpol: namespace app-x has no default-deny"}},
-		"privileged dev":       {"dev-x", map[string]string{enforce: "privileged"}, []string{privilegedPod, defaultDeny}, []string{"psa: namespace dev-x does not enforce", "psa: dev-x/Pod/p: container c is privileged"}},
+		"privileged dev":       {"dev-x", map[string]string{enforce: "privileged"}, []string{privilegedPod, defaultDeny, quota}, []string{"psa: namespace dev-x does not enforce", "psa: dev-x/Pod/p: container c is privileged"}},
 		"pinned version":       {"app-x", map[string]string{enforce: "restricted", version: "v1.0"}, []string{restrictedPod, defaultDeny}, []string{"psa: namespace app-x does not enforce"}},
 		"latest version":       {"app-x", map[string]string{enforce: "restricted", version: "latest"}, []string{restrictedPod, defaultDeny}, nil},
 		"restricted":           {"app-x", map[string]string{enforce: "restricted"}, []string{restrictedPod, defaultDeny}, nil},
@@ -142,6 +147,32 @@ func TestNamespacesMustEnforceRestricted(t *testing.T) {
 			if !strings.Contains(got[i], w) {
 				t.Errorf("%s: want %q, got %q", name, w, got[i])
 			}
+		}
+	}
+}
+
+func TestDevNamespacesNeedAPodQuota(t *testing.T) {
+	restricted := map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}
+	noPods := strings.Replace(quota, "pods", "cpu", 1)
+	for name, tc := range map[string]struct {
+		ns   string
+		docs []string
+		want bool
+	}{
+		"dev without quota":      {"dev-x", []string{restrictedPod, defaultDeny}, true},
+		"dev with quota":         {"dev-x", []string{restrictedPod, defaultDeny, quota}, false},
+		"dev quota without pods": {"dev-x", []string{restrictedPod, defaultDeny, noPods}, true},
+		"other namespace":        {"app-x", []string{restrictedPod, defaultDeny}, false},
+	} {
+		errs := checkApp(t, tc.ns, restricted, tc.docs...)
+		var got []string
+		for _, e := range errs {
+			if strings.HasPrefix(e, "quota:") {
+				got = append(got, e)
+			}
+		}
+		if tc.want != (len(got) == 1 && strings.Contains(got[0], "namespace "+tc.ns+" has no ResourceQuota that caps pods")) || len(got) > 1 {
+			t.Errorf("%s: want quota error=%v, got %v", name, tc.want, got)
 		}
 	}
 }
