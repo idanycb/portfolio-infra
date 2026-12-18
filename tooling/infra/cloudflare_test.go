@@ -128,6 +128,7 @@ func TestCheckFlagsEachProblemOnItsOwnCheck(t *testing.T) {
 func TestCheckAcceptsAppCNAMEsToTheTunnel(t *testing.T) {
 	cfg := mustConfig(t)
 	st := goodState(cfg)
+	st.AccessHosts = []string{"echo.example.com"}
 	st.DNS = append(st.DNS,
 		liveRecord{"a1", dnsRecord{"CNAME", "echo.example.com", "tun-1.cfargotunnel.com", true}},
 		liveRecord{"a2", dnsRecord{"CNAME", "bad.example.com", "tun-1.cfargotunnel.com", false}},  // not proxied
@@ -329,6 +330,9 @@ func fakeCloudflare(t *testing.T) *cfAccount {
 	a.handle("GET /zones/zone1/workers/routes", func(w http.ResponseWriter, r *http.Request) {
 		a.reply(w, []workerRoute{})
 	})
+	a.handle("GET "+acct+"/access/apps", func(w http.ResponseWriter, r *http.Request) {
+		a.replyInfo(w, []accessApp{}, resultInfo{Page: 1, TotalPages: 1})
+	})
 	return a
 }
 
@@ -440,7 +444,7 @@ func TestCloudflareApplyCreatesTheTunnelThenConverges(t *testing.T) {
 	if strings.Contains(a.callList()+stdout+stderr, "SUPERSECRETTOKEN") {
 		t.Errorf("the tunnel token leaked:\n%s\n%s\n%s", a.callList(), stdout, stderr)
 	}
-	for _, mutating := range []string{"POST /zones", "DELETE", "/access/apps"} {
+	for _, mutating := range []string{"POST /zones", "DELETE", "POST /accounts/" + testAccount + "/access", "PUT /accounts/" + testAccount + "/access"} {
 		if strings.Contains(a.callList(), mutating) {
 			t.Errorf("apply called %q:\n%s", mutating, a.callList())
 		}
@@ -578,5 +582,94 @@ func TestCloudflareCheckNeedsWorkersRoutesRead(t *testing.T) {
 	}
 	if permWorkersRoutesRead.id != "2072033d694d415a936eaeb94e6405b8" || permWorkersRoutesRead.scope != zoneScope {
 		t.Errorf("permission = %+v", permWorkersRoutesRead)
+	}
+}
+
+func TestCheckFlagsTunnelCNAMEsWithoutAnAccessApp(t *testing.T) {
+	cfg := mustConfig(t)
+	cname := func(id, name string) liveRecord {
+		return liveRecord{id, dnsRecord{"CNAME", name, "tun-1.cfargotunnel.com", true}}
+	}
+	cases := []struct {
+		name   string
+		access []string
+		record liveRecord
+		hosts  map[string]string
+		want   string // "" means the dns check passes
+	}{
+		{"covered", []string{"echo.example.com"}, cname("c1", "echo.example.com"), nil, ""},
+		{"covered, case differs", []string{"echo.example.com"}, cname("c1", "Echo.Example.com"), nil, ""},
+		{"uncovered", []string{"other.example.com"}, cname("c2", "echo.example.com"), nil, "public: CNAME echo.example.com -> tun-1.cfargotunnel.com (proxied) is reachable through the tunnel and no Access app covers it\n    delete record c2 in the dashboard"},
+		{"no Access apps", nil, cname("c2", "echo.example.com"), nil, "no Access app covers it"},
+		{"wildcard Access", []string{"*.example.com"}, cname("c3", "echo.example.com"), nil, ""},
+		{"wildcard covers one label", []string{"*.example.com"}, cname("c4", "a.b.example.com"), nil, "dns_records/c4"},
+		{"wildcard is not the apex", []string{"*.example.com"}, cname("c5", "example.com"), nil, "dns_records/c5"},
+		{"catalog hostname", nil, cname("c6", "echo.example.com"), map[string]string{"echo.example.com": "site"}, ""},
+		{"smoke leftover, even with Access", []string{"echo-smoke.example.com"}, cname("c7", "echo-smoke.example.com"), nil, "leftover of infra smoke: CNAME echo-smoke.example.com"},
+		{"smoke leftover, any case", []string{"*.example.com"}, cname("c8", "Echo-Smoke.Example.com"), nil, "leftover of infra smoke"},
+		{"smoke leftover, any type", nil, liveRecord{"c9", dnsRecord{"A", "echo-smoke.example.com", "192.0.2.1", false}}, nil, "leftover of infra smoke"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			st := goodState(cfg)
+			st.AccessHosts = c.access
+			st.DNS = append(st.DNS, c.record)
+			dns := checkCloudflare(cfg, st, c.hosts)[4]
+			if c.want == "" {
+				if !dns.ok {
+					t.Errorf("dns check failed:\n%s", allText(dns))
+				}
+				return
+			}
+			if dns.ok || !strings.Contains(allText(dns), c.want) {
+				t.Errorf("dns check (ok %v) lacks %q:\n%s", dns.ok, c.want, allText(dns))
+			}
+		})
+	}
+}
+
+func TestAccessAppHosts(t *testing.T) {
+	var apps []accessApp
+	err := json.Unmarshal([]byte(`[
+		{"type":"self_hosted","domain":"Echo.example.com/admin"},
+		{"type":"self_hosted","domain":"a.example.com","self_hosted_domains":["b.example.com","https://c.example.com/x"]},
+		{"type":"self_hosted","destinations":[{"type":"public","uri":"d.example.com/p"},{"uri":"*.e.example.com"},{"type":"private","uri":"10.0.0.1"}]},
+		{"type":"bookmark","domain":"f.example.com"}
+	]`), &apps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range apps {
+		got = append(got, strings.Join(a.hosts(), ","))
+	}
+	want := []string{"echo.example.com", "a.example.com,b.example.com,c.example.com", "d.example.com,*.e.example.com", ""}
+	if !slices.Equal(got, want) {
+		t.Errorf("hosts = %q, want %q", got, want)
+	}
+}
+
+func TestReadStateListsTheAccessApps(t *testing.T) {
+	a := fakeCloudflare(t)
+	a.converge()
+	a.handle("GET /accounts/"+testAccount+"/access/apps", func(w http.ResponseWriter, r *http.Request) {
+		a.replyInfo(w, json.RawMessage(`[{"type":"self_hosted","domain":"echo.example.com"},{"type":"self_hosted","destinations":[{"type":"public","uri":"*.example.com/app"}]}]`), resultInfo{Page: 1, TotalPages: 1})
+	})
+	cfg := mustConfig(t)
+	st, err := readCloudflareState(newCFClient(testToken, cfg), cfg)
+	if err != nil || !slices.Equal(st.AccessHosts, []string{"echo.example.com", "*.example.com"}) {
+		t.Fatalf("access hosts %v, %v", st.AccessHosts, err)
+	}
+	a.handle("GET /accounts/"+testAccount+"/access/apps", func(w http.ResponseWriter, r *http.Request) {
+		a.fail(w, 403, 10000, "Authentication error")
+	})
+	if _, err := readCloudflareState(newCFClient(testToken, cfg), cfg); err == nil || !strings.Contains(err.Error(), "Access: Apps and Policies Read") {
+		t.Errorf("a token without Access read: %v", err)
+	}
+}
+
+func TestCloudflareCheckNeedsAccessAppsRead(t *testing.T) {
+	if !slices.ContainsFunc(cloudflareCheckNeeds, func(n need) bool { return n.perm == permAppsRead }) {
+		t.Fatal("cloudflareCheckNeeds lacks Access: Apps and Policies Read")
 	}
 }

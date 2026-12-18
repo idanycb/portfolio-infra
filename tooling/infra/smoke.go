@@ -479,6 +479,9 @@ spec:
 var smokeCloudflareNeeds = needs(permDNSRead, permDNSWrite, permTunnelRead,
 	permAppsRead, permAppsWrite, permSvcTokensRead, permSvcTokensWrite)
 
+// smokeHostLabel is the first label of the temporary hostname; cloudflare-check flags a record that keeps it.
+const smokeHostLabel = "echo-smoke"
+
 // cfRow is the part of a list entry that stale cleanup needs.
 type cfRow struct {
 	ID     string `json:"id"`
@@ -487,13 +490,21 @@ type cfRow struct {
 }
 
 // deletePublicResources removes DNS first, so the hostname stops resolving, then the Access app and its token.
+// It stops at a failed DNS delete: the tunnel's wildcard ingress makes the record public, so the Access
+// app stays in front of it until the record is gone.
 func (s *smoke) deletePublicResources() error {
+	if s.dnsID != "" {
+		if err := s.cf.delete("/zones/" + s.zoneID + "/dns_records/" + s.dnsID); err != nil {
+			warnf("Could not delete the temporary DNS record for %s. It is still there, but the Access app and service token are kept, so Access still guards it. Delete the record in the Cloudflare dashboard (DNS > Records), then rerun infra smoke to remove the rest.", s.host)
+			return err
+		}
+		s.dnsID = ""
+	}
 	var errs []error
 	for _, d := range []struct {
 		id   *string
 		path string
 	}{
-		{&s.dnsID, "/zones/" + s.zoneID + "/dns_records/" + s.dnsID},
 		{&s.appID, s.cf.account("/access/apps/" + s.appID)},
 		{&s.tokenID, s.cf.account("/access/service_tokens/" + s.tokenID)},
 	} {
@@ -507,7 +518,7 @@ func (s *smoke) deletePublicResources() error {
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		warnf("Could not delete the temporary DNS record, Access app or service token for %s; remove them in the Cloudflare dashboard.", s.host)
+		warnf("Could not delete the temporary Access app or service token for %s; remove them in the Cloudflare dashboard.", s.host)
 		return err
 	}
 	return nil
@@ -555,7 +566,7 @@ func (s *smoke) publicSetup() result {
 		return errLines("could not look up the zone and tunnel from cloudflare/cloudflare.yaml (infra cloudflare-apply?):", err)
 	}
 	s.zoneID = f.ZoneID
-	s.host = "echo-smoke." + f.ZoneName
+	s.host = smokeHostLabel + "." + f.ZoneName
 	route, _ := os.ReadFile(filepath.Join(k8sDir, "workloads", "echo", "httproute.yaml"))
 	if !hasLine(string(route), "    - "+s.host) {
 		return fail(s.host + " is not the HTTPRoute host in kubernetes/workloads/echo/httproute.yaml")
