@@ -9,7 +9,10 @@ locals {
     { permission = "inspect compartments", scope = "compartment ${var.parent_compartment_name}" },
 
     { permission = "manage virtual-network-family", scope = "compartment network" },
-    { permission = "manage bastion-family", scope = "compartment network" },
+    # CI manages the Bastion but cannot open sessions (BASTION_SESSION_CREATE is part of `manage` on bastion-session):
+    # https://docs.oracle.com/en-us/iaas/Content/Bastion/Reference/bastionpolicyreference.htm
+    # Only `infra tunnel` on the laptop (the local group) needs sessions.
+    { permission = "manage bastion-family", scope = "compartment network", ci_conditions = ["request.permission != 'BASTION_SESSION_CREATE'"] },
     # CreateBastion also checks these in the Bastion's compartment (Bastion IAM policy reference).
     { permission = "read instance-family", scope = "compartment network" },
     { permission = "read instance-agent-plugins", scope = "compartment network" },
@@ -77,7 +80,7 @@ locals {
 
   ci_statements = [
     for g in concat(local.runner_grants, local.ci_only_grants) :
-    "Allow any-user to ${g.permission} in ${g.scope} where all { ${join(", ", concat(local.ci_principal_conditions, try(g.conditions, [])))} }"
+    "Allow any-user to ${g.permission} in ${g.scope} where all { ${join(", ", concat(local.ci_principal_conditions, try(g.conditions, []), try(g.ci_conditions, [])))} }"
   ]
 
   # VCN-Native pod networking acts as the cluster itself. Its cluster OCID doesn't exist yet when this
