@@ -3,6 +3,7 @@ kind: Kustomization
 
 resources:
   - argocd.yaml
+  - admission.yaml
   - calico.yaml
   - external-secrets.yaml
   - envoy-gateway.yaml

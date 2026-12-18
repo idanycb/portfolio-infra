@@ -1,0 +1,51 @@
+# No pod outside kube-system may use the host: hostNetwork, hostPID, hostIPC, hostPath volumes or privileged
+# containers (including init and ephemeral ones). Any of these is a way to root on the node.
+# Pod Security `restricted` already blocks all of them in restricted namespaces; this is the backstop for any
+# namespace that isn't (one that predates the namespace-pod-security policy, or an exempt one). kube-system is
+# left out because Calico and OKE's add-ons need host access. The label used to skip it is set by the API
+# server and cannot be forged.
+# Break-glass: a cluster-admin deletes the binding.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: no-host-access
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ["kube-system"]
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  validations:
+    - expression: >-
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC)
+      message: "Pods may not use hostNetwork, hostPID or hostIPC."
+    - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))"
+      message: "Pods may not mount hostPath volumes."
+    - expression: >-
+        object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+        (!has(object.spec.initContainers) ||
+          object.spec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)) &&
+        (!has(object.spec.ephemeralContainers) ||
+          object.spec.ephemeralContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))
+      message: "Privileged containers (including init and ephemeral ones) are not allowed."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: no-host-access
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: no-host-access
+  validationActions: ["Deny"]
