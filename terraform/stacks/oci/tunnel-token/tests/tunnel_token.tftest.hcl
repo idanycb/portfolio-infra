@@ -368,6 +368,38 @@ run "unexpected_secret_reads_email_the_operator" {
   }
 }
 
+run "changes_to_the_functions_secrets_and_policies_email_the_operator" {
+  command = apply
+
+  assert {
+    condition = (
+      oci_sch_service_connector.changes.source[0].kind == "logging" &&
+      toset([for l in oci_sch_service_connector.changes.source[0].log_sources : "${l.compartment_id}/${l.log_group_id}"]) == toset([
+        "ocid1.compartment.oc1..tunnel/_Audit",
+        "ocid1.compartment.oc1..delivery/_Audit",
+        "ocid1.compartment.oc1..portfolio/_Audit",
+      ]) &&
+      oci_sch_service_connector.changes.target[0].kind == "notifications" &&
+      oci_sch_service_connector.changes.target[0].topic_id == oci_ons_notification_topic.secret_reads.id &&
+      oci_sch_service_connector.changes.compartment_id == "ocid1.compartment.oc1..tunnel"
+    )
+    error_message = "The change connector lives in tunnel, reads the _Audit logs of tunnel, tunnel-delivery and the parent compartment, and publishes to the alert topic."
+  }
+
+  assert {
+    condition = alltrue([
+      for name in ["UpdateFunction", "UpdateApplication", "UpdateSecret", "CreatePolicy", "UpdatePolicy", "DeletePolicy"] :
+      strcontains(oci_sch_service_connector.changes.tasks[0].condition, "data.eventName='${name}'")
+    ])
+    error_message = "The change filter must match UpdateFunction, UpdateApplication, UpdateSecret, CreatePolicy, UpdatePolicy and DeletePolicy."
+  }
+
+  assert {
+    condition     = strcontains(oci_sch_service_connector.changes.tasks[0].condition, "(data.eventName='UpdateSecret' and data.identity.principalId!='ocid1.fnfunc.oc1..rotate')")
+    error_message = "UpdateSecret must exclude the rotation function, which writes each new tunnel token."
+  }
+}
+
 run "outputs_name_what_the_cli_and_the_manifests_need" {
   command = apply
 
