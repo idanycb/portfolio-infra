@@ -1,6 +1,7 @@
 # Proxies carry infra.danycb.com/role=edge-gateway (EnvoyProxy `edge`); the controller and the certgen Job do not.
 # 10080 is the proxy container port behind Gateway listener port 80. Apps behind the gateway listen on 8080 and
-# opt in with the namespace label infra.danycb.com/gateway-access=edge.
+# opt in with the namespace label infra.danycb.com/gateway-access=edge. The label only opens the network path;
+# which routes attach is decided per listener in envoy-gateway-config/gateway.yaml.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

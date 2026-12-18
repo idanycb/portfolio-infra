@@ -5,7 +5,9 @@
 # ClusterRole, ClusterRoleBinding, ValidatingAdmissionPolicy*, CRDs and webhooks stay out because nothing
 # cluster-scoped is whitelisted. Namespaced Roles and RoleBindings are blocked so an app can't grant itself
 # rights, and so are the Argo CD kinds so it can't add an app or widen a project. Add an app's namespace to
-# `destinations` when it is not `dev-*`.
+# `destinations` when it is not `dev-*`. ExternalSecret, SecretStore and PushSecret are blocked so a workload
+# can't pull from the Infisical store; ClusterExternalSecret is cluster-scoped, so it is already denied. Gateway is
+# blocked so a workload can't add listeners; hostnames are claimed in envoy-gateway-config/gateway.yaml.
 # Applied by `infra cluster-bootstrap` / `infra cluster-projects`, never by Argo CD.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
@@ -35,3 +37,11 @@ spec:
       kind: Role
     - group: rbac.authorization.k8s.io
       kind: RoleBinding
+    - group: external-secrets.io
+      kind: ExternalSecret
+    - group: external-secrets.io
+      kind: SecretStore
+    - group: external-secrets.io
+      kind: PushSecret
+    - group: gateway.networking.k8s.io
+      kind: Gateway
