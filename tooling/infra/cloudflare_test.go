@@ -632,7 +632,7 @@ func TestAccessAppHosts(t *testing.T) {
 	var apps []accessApp
 	err := json.Unmarshal([]byte(`[
 		{"type":"self_hosted","domain":"Echo.example.com/admin"},
-		{"type":"self_hosted","domain":"a.example.com","self_hosted_domains":["b.example.com","https://c.example.com/x"]},
+		{"type":"self_hosted","domain":"a.example.com","self_hosted_domains":["b.example.com","https://c.example.com/","g.example.com/*"]},
 		{"type":"self_hosted","destinations":[{"type":"public","uri":"d.example.com/p"},{"uri":"*.e.example.com"},{"type":"private","uri":"10.0.0.1"}]},
 		{"type":"bookmark","domain":"f.example.com"}
 	]`), &apps)
@@ -643,7 +643,7 @@ func TestAccessAppHosts(t *testing.T) {
 	for _, a := range apps {
 		got = append(got, strings.Join(a.hosts(), ","))
 	}
-	want := []string{"echo.example.com", "a.example.com,b.example.com,c.example.com", "d.example.com,*.e.example.com", ""}
+	want := []string{"", "a.example.com,b.example.com,c.example.com,g.example.com", "*.e.example.com", ""}
 	if !slices.Equal(got, want) {
 		t.Errorf("hosts = %q, want %q", got, want)
 	}
@@ -653,7 +653,7 @@ func TestReadStateListsTheAccessApps(t *testing.T) {
 	a := fakeCloudflare(t)
 	a.converge()
 	a.handle("GET /accounts/"+testAccount+"/access/apps", func(w http.ResponseWriter, r *http.Request) {
-		a.replyInfo(w, json.RawMessage(`[{"type":"self_hosted","domain":"echo.example.com"},{"type":"self_hosted","destinations":[{"type":"public","uri":"*.example.com/app"}]}]`), resultInfo{Page: 1, TotalPages: 1})
+		a.replyInfo(w, json.RawMessage(`[{"type":"self_hosted","domain":"echo.example.com"},{"type":"self_hosted","destinations":[{"type":"public","uri":"*.example.com"}]}]`), resultInfo{Page: 1, TotalPages: 1})
 	})
 	cfg := mustConfig(t)
 	st, err := readCloudflareState(newCFClient(testToken, cfg), cfg)

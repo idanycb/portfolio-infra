@@ -125,7 +125,7 @@ type cfState struct {
 	Ingress            []ingressRule
 	DNS                []liveRecord
 	Routes             []workerRoute // the zone's Worker routes
-	AccessHosts        []string      // hostnames the account's Access apps cover, lowercase and without a path
+	AccessHosts        []string      // hostnames the account's Access apps cover as a whole, lowercase
 }
 
 // accessApp is the part of an Access application that says which hostnames it covers.
@@ -151,7 +151,11 @@ func (a accessApp) hosts() []string {
 		if i := strings.Index(s, "://"); i >= 0 {
 			s = s[i+3:]
 		}
-		s, _, _ = strings.Cut(s, "/")
+		// An app on a path guards only that path, and the rest of the host stays public.
+		s, p, _ := strings.Cut(s, "/")
+		if p != "" && p != "*" {
+			return
+		}
 		if s != "" {
 			out = append(out, s)
 		}
