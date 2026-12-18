@@ -30,6 +30,9 @@ jobs:
           cache: false  # the setup-go cache is a known poisoning vector
       # Pinned tools, built from source; the Go checksum database verifies the modules.
       - name: Install kustomize, helm, kubeconform and yamllint
+        env:
+          # kustomize v5.8.3 needs a newer Go than go.mod; let go fetch that toolchain (also checksum-verified).
+          GOTOOLCHAIN: auto
         run: |
           go install sigs.k8s.io/kustomize/kustomize/v5@v5.8.3
           go install github.com/yannh/kubeconform/cmd/kubeconform@v0.8.0
