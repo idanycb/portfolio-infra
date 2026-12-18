@@ -1,0 +1,39 @@
+name: k8s-validate
+
+on:
+  pull_request:
+    paths: &paths
+      - kubernetes/**
+      - tooling/**
+      - go.mod
+      - go.sum
+      - .yamllint
+      - .github/workflows/k8s-validate.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate kubernetes/
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false  # the setup-go cache is a known poisoning vector
+      # Pinned tools, built from source; the Go checksum database verifies the modules.
+      - name: Install kustomize, helm, kubeconform and yamllint
+        run: |
+          go install sigs.k8s.io/kustomize/kustomize/v5@v5.8.3
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.8.0
+          go install helm.sh/helm/v4/cmd/helm@v4.3.3
+          pipx install yamllint==1.38.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: go run ./tooling/infra k8s-validate
