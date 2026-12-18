@@ -154,6 +154,11 @@ var (
 	externalPods       = map[string][]map[string]string{"kube-system": {{"k8s-app": "kube-dns"}}}
 )
 
+// Namespaces that may skip Pod Security restricted and default-deny. kube-system is OKE-owned and runs Calico
+// and the OKE add-ons privileged; keep this in sync with the exemptions of the namespace-pod-security
+// admission policy.
+var psaExempt = []string{"kube-system"}
+
 func podTemplate(doc obj) (meta, spec obj) {
 	switch doc["kind"] {
 	case "Pod":
@@ -375,9 +380,22 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		}
 	}
 
-	// 2. Pod Security restricted wherever the namespace enforces it.
+	// 2. Every namespace outside psaExempt enforces Pod Security restricted at the latest version.
+	nsNames := make([]string, 0, len(namespaces))
+	for ns := range namespaces {
+		nsNames = append(nsNames, ns)
+	}
+	sort.Strings(nsNames)
+	for _, ns := range nsNames {
+		l := namespaces[ns]
+		if v := l["pod-security.kubernetes.io/enforce-version"]; !slices.Contains(psaExempt, ns) && (l["pod-security.kubernetes.io/enforce"] != "restricted" || (v != "" && v != "latest")) {
+			errs = append(errs, fmt.Sprintf("psa: namespace %s does not enforce Pod Security restricted", ns))
+		}
+	}
+
+	// 3. Pods in every non-exempt namespace must satisfy restricted, whatever the namespace labels say.
 	for _, w := range workloads {
-		if namespaces[w.ns]["pod-security.kubernetes.io/enforce"] != "restricted" {
+		if slices.Contains(psaExempt, w.ns) {
 			continue
 		}
 		_, spec := podTemplate(w.doc)
@@ -386,14 +404,9 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		}
 	}
 
-	// 3. Every namespace that enforces PSA needs a default-deny for ingress and egress.
-	nsNames := make([]string, 0, len(namespaces))
-	for ns := range namespaces {
-		nsNames = append(nsNames, ns)
-	}
-	sort.Strings(nsNames)
+	// 3b. Every non-exempt namespace needs a default-deny for ingress and egress.
 	for _, ns := range nsNames {
-		if namespaces[ns]["pod-security.kubernetes.io/enforce"] != "restricted" {
+		if slices.Contains(psaExempt, ns) {
 			continue
 		}
 		found := slices.ContainsFunc(policies, func(p located) bool {

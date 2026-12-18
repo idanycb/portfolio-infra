@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,5 +72,76 @@ func TestCloudflaredPolicyParamsDriftIsReported(t *testing.T) {
 	}
 	if errs := cloudflaredSpecDrift(yamlObj(t, cloudflaredDeployment), nil); len(errs) != 1 {
 		t.Errorf("missing params: got %v", errs)
+	}
+}
+
+const (
+	restrictedPod = `
+kind: Pod
+metadata: {name: p}
+spec:
+  securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - {name: c, image: "x:1", securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}
+`
+	defaultDeny = `
+kind: NetworkPolicy
+metadata: {name: default-deny}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
+`
+)
+
+func checkApp(t *testing.T, ns string, labels map[string]string, docs ...string) []string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "app", "x.yaml"), []byte(strings.Join(docs, "---\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wave := "0"
+	errs, _, err := checkRendered(root, []renderedApp{{Name: "app", Namespace: ns, NamespaceLabels: labels, Wave: &wave}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return errs
+}
+
+func TestNamespacesMustEnforceRestricted(t *testing.T) {
+	enforce := "pod-security.kubernetes.io/enforce"
+	version := "pod-security.kubernetes.io/enforce-version"
+	privilegedPod := strings.Replace(restrictedPod, "allowPrivilegeEscalation: false", "privileged: true, allowPrivilegeEscalation: false", 1)
+	hostNetPod := strings.Replace(restrictedPod, "spec:\n", "spec:\n  hostNetwork: true\n", 1)
+	for name, tc := range map[string]struct {
+		ns     string
+		labels map[string]string
+		docs   []string
+		want   []string // substrings, one error each; nil means no psa or netpol error
+	}{
+		"unlabelled":           {"app-x", nil, []string{restrictedPod}, []string{"psa: namespace app-x does not enforce", "netpol: namespace app-x has no default-deny"}},
+		"privileged dev":       {"dev-x", map[string]string{enforce: "privileged"}, []string{privilegedPod, defaultDeny}, []string{"psa: namespace dev-x does not enforce", "psa: dev-x/Pod/p: container c is privileged"}},
+		"pinned version":       {"app-x", map[string]string{enforce: "restricted", version: "v1.0"}, []string{restrictedPod, defaultDeny}, []string{"psa: namespace app-x does not enforce"}},
+		"latest version":       {"app-x", map[string]string{enforce: "restricted", version: "latest"}, []string{restrictedPod, defaultDeny}, nil},
+		"restricted":           {"app-x", map[string]string{enforce: "restricted"}, []string{restrictedPod, defaultDeny}, nil},
+		"kube-system exempt":   {"kube-system", nil, []string{hostNetPod}, nil},
+		"restricted, host pod": {"app-x", map[string]string{enforce: "restricted"}, []string{hostNetPod, defaultDeny}, []string{"psa: app-x/Pod/p: hostNetwork is true"}},
+	} {
+		errs := checkApp(t, tc.ns, tc.labels, tc.docs...)
+		var got []string
+		for _, e := range errs {
+			if strings.HasPrefix(e, "psa:") || strings.HasPrefix(e, "netpol:") {
+				got = append(got, e)
+			}
+		}
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: want %v, got %v", name, tc.want, got)
+			continue
+		}
+		for i, w := range tc.want {
+			if !strings.Contains(got[i], w) {
+				t.Errorf("%s: want %q, got %q", name, w, got[i])
+			}
+		}
 	}
 }
