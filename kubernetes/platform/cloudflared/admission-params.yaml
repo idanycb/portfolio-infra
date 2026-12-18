@@ -1,6 +1,8 @@
-# What the cloudflared pod must look like, for the cloudflared-pod-spec policy (admission-pod-spec.yaml).
-# Every value is copied from deployment.yaml. `infra k8s-validate` fails when one drifts, so changing an
-# image, a command or the init container's endpoint means changing both files in the same commit.
+# What the cloudflared and tunnel-token-watcher pods must look like, for the cloudflared-pod-spec and
+# tunnel-token-watcher-pod-spec policies (admission-pod-spec.yaml).
+# The cloudflared* and fetchToken* values are copied from deployment.yaml, the watcher* values from the CronJob in
+# tunnel-token-watcher.yaml (endpointConfigMap and endpointKey serve both). `infra k8s-validate` fails when one
+# drifts, so changing an image, a command or an endpoint means changing both files in the same commit.
 # Wave -2: the parameters exist before the policy and the Deployment that depend on them.
 apiVersion: v1
 kind: ConfigMap
@@ -42,3 +44,26 @@ data:
     run
     --token-file
     /run/tunnel/token
+  watcherImage: docker.io/curlimages/curl:8.24.0
+  watcherScript: |
+    set -eu
+    key=infra.danycb.com/tunnel-token-version
+    api=https://kubernetes.default.svc/apis/apps/v1/namespaces/cloudflared/deployments/cloudflared
+    kube=/var/run/secrets/kube-api
+    kcurl() {
+      curl -sS --fail --max-time 10 --cacert "$kube/ca.crt" -H "Authorization: Bearer $(cat "$kube/token")" "$@"
+    }
+
+    version=$(curl -sS --fail --proto '=https' --max-time 10 \
+      -H "Authorization: Bearer $(cat /var/run/secrets/tunnel-jwt/token)" "https://$HOST/version/")
+    case $version in '' | *[!0-9]*) echo "gateway returned no version number" >&2; exit 1 ;; esac
+
+    current=$(kcurl "$api" | sed -n 's|.*"infra.danycb.com/tunnel-token-version": *"\([^"]*\)".*|\1|p')
+    if [ "$current" = "$version" ]; then
+      echo "token version $version is already rolled out"
+      exit 0
+    fi
+
+    kcurl -X PATCH -H 'Content-Type: application/merge-patch+json' -o /dev/null \
+      --data-binary "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"$key\":\"$version\"}}}}}" "$api"
+    echo "token version ${current:-none} -> $version; cloudflared is rolling"

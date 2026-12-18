@@ -478,10 +478,13 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		}
 	}
 
-	// 5. The cloudflared admission policy's expected values still equal the Deployment.
+	// 5. The cloudflared and tunnel-token-watcher admission policies' expected values still equal the Deployment and the CronJob.
 	for _, w := range workloads {
 		if w.ns == cloudflaredNamespace && str(w.doc["kind"]) == "Deployment" && str(m(w.doc, "metadata")["name"]) == "cloudflared" {
 			errs = append(errs, cloudflaredSpecDrift(w.doc, podSpecParams)...)
+		}
+		if w.ns == cloudflaredNamespace && str(w.doc["kind"]) == "CronJob" && str(m(w.doc, "metadata")["name"]) == "tunnel-token-watcher" {
+			errs = append(errs, watcherSpecDrift(w.doc, podSpecParams)...)
 		}
 	}
 
@@ -537,17 +540,44 @@ func cloudflaredSpecDrift(deployment, params obj) []string {
 	} else {
 		errs = append(errs, "admission: the fetch-token init container must have exactly one env var, HOST from a ConfigMap")
 	}
-	keys := make([]string, 0, len(want))
-	for k := range want {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	return append(errs, paramsDrift(want, data, "cloudflared Deployment", "deployment.yaml")...)
+}
+
+// paramsDrift reports every key of want whose value differs in the ConfigMap data.
+func paramsDrift(want, data map[string]string, from, file string) []string {
+	var errs []string
+	for _, k := range slices.Sorted(maps.Keys(want)) {
 		if data[k] != want[k] {
-			errs = append(errs, fmt.Sprintf("admission: %s in ConfigMap %s differs from the cloudflared Deployment (copy it from deployment.yaml)", k, cloudflaredSpecConfigMap))
+			errs = append(errs, fmt.Sprintf("admission: %s in ConfigMap %s differs from the %s (copy it from %s)", k, cloudflaredSpecConfigMap, from, file))
 		}
 	}
 	return errs
+}
+
+// watcherSpecDrift does the same for the tunnel-token-watcher CronJob and the tunnel-token-watcher-pod-spec
+// ValidatingAdmissionPolicy, which also reads the cloudflared-pod-spec ConfigMap.
+func watcherSpecDrift(cronJob, params obj) []string {
+	if params == nil {
+		return []string{"admission: ConfigMap cloudflared/" + cloudflaredSpecConfigMap + " is missing, so the tunnel-token-watcher pod policy has no parameters"}
+	}
+	_, spec := podTemplate(cronJob)
+	main := list(spec["containers"])
+	if len(main) != 1 || len(list(spec["initContainers"])) != 0 {
+		return []string{"admission: the tunnel-token-watcher CronJob must have exactly one container and no init containers"}
+	}
+	c := m(main[0])
+	want := map[string]string{"watcherImage": str(c["image"]), "watcherScript": "<the container command must be: sh -c SCRIPT>"}
+	if cmd := strs(c["command"]); len(cmd) == 3 && cmd[0] == "sh" && cmd[1] == "-c" {
+		want["watcherScript"] = cmd[2]
+	}
+	var errs []string
+	if env := list(c["env"]); len(env) == 1 && str(m(env[0])["name"]) == "HOST" {
+		ref := m(env[0], "valueFrom", "configMapKeyRef")
+		want["endpointConfigMap"], want["endpointKey"] = str(ref["name"]), str(ref["key"])
+	} else {
+		errs = append(errs, "admission: the tunnel-token-watcher container must have exactly one env var, HOST from a ConfigMap")
+	}
+	return append(errs, paramsDrift(want, strMap(params["data"]), "tunnel-token-watcher CronJob", "tunnel-token-watcher.yaml")...)
 }
 
 func strs(v any) []string {
