@@ -132,6 +132,8 @@ func tunnelAPI(t *testing.T, verify string, tunnelCode int) *fakeCF {
 		}
 		f.reply(w, []json.RawMessage{json.RawMessage(testTunnelJSON)})
 	})
+	// A tunnel-only token is refused everything else; the fake answers 404 for the unrouted account paths.
+	f.handle("GET /zones", func(w http.ResponseWriter, r *http.Request) { f.fail(w, 403, 10000, "Authentication error") })
 	return f
 }
 
@@ -145,8 +147,12 @@ func TestCloudflareTokenChecksThenStoresTheTokenReadFromStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The same token verifies, finds the tunnel and is stored. It is never asked to read its own policy.
-	if got := f.callList(); strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "GET /accounts/"+testAccount+"/tokens/verify\nGET /accounts/"+testAccount+"/cfd_tunnel?") || len(f.auths) != 1 || !f.auths["Bearer cfut_SECRETVALUE"] {
-		t.Errorf("calls:\n%s\nauths %v", got, f.auths)
+	acct := "/accounts/" + testAccount
+	seen := strings.Split(f.callList(), "\n")
+	if len(seen) != 5 || seen[0] != "GET "+acct+"/tokens/verify" || !strings.HasPrefix(seen[1], "GET "+acct+"/cfd_tunnel?") ||
+		!strings.HasPrefix(seen[2], "GET "+acct+"/tokens?") || !strings.HasPrefix(seen[3], "GET /zones?") || !strings.Contains(seen[3], "account.id="+testAccount) ||
+		!strings.HasPrefix(seen[4], "GET "+acct+"/workers/scripts?") || len(f.auths) != 1 || !f.auths["Bearer cfut_SECRETVALUE"] {
+		t.Errorf("calls:\n%s\nauths %v", strings.Join(seen, "\n"), f.auths)
 	}
 	secretID, content := put(t, state, "1")
 	var got apiTokenSecret
@@ -157,7 +163,8 @@ func TestCloudflareTokenChecksThenStoresTheTokenReadFromStdin(t *testing.T) {
 	if strings.Contains(log, "cfut_SECRETVALUE") || !strings.Contains(log, "--from-json file:///dev/stdin") {
 		t.Errorf("the token reached a command line:\n%s", log)
 	}
-	if strings.Contains(out, "cfut_SECRETVALUE") || !strings.Contains(out, "Delete it in the dashboard") {
+	if strings.Contains(out, "cfut_SECRETVALUE") || !strings.Contains(out, "Delete it in the dashboard") ||
+		!strings.Contains(out, "Client IP Address Filtering") || !strings.Contains(out, "this laptop") {
 		t.Errorf("output:\n%s", out)
 	}
 }
@@ -188,6 +195,69 @@ func TestCloudflareTokenRejectsABadTokenBeforeWriting(t *testing.T) {
 				t.Error("wrote to Vault")
 			}
 		})
+	}
+}
+
+func TestCloudflareTokenRefusesATokenWithMoreThanTunnelPermissions(t *testing.T) {
+	acct := "/accounts/" + testAccount
+	ok := func(f *fakeCF, result any) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			f.replyInfo(w, result, resultInfo{Page: 1, TotalPages: 1})
+		}
+	}
+	for name, tc := range map[string]struct {
+		route  string
+		result any
+		want   string
+	}{
+		"lists API tokens": {"GET " + acct + "/tokens", []map[string]string{{"id": "tok1"}}, "list the account's API tokens"},
+		"lists zones":      {"GET /zones", []cfZone{{ID: "zone1", Name: "example.com"}}, "list the account's zones"},
+		"lists Workers":    {"GET " + acct + "/workers/scripts", []map[string]string{{"id": "site"}}, "list the account's Workers scripts"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, state := tunnelRepo(t)
+			f := tunnelAPI(t, "active", 200)
+			f.handle(tc.route, ok(f, tc.result))
+			giveToken(t, "cfut_SECRETVALUE")
+			var err error
+			out := captureStderr(t, func() { err = cloudflareToken(opts{cloud: "oci", yes: true}) })
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Cloudflare Tunnel Read and Cloudflare Tunnel Write") {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "cfut_SECRETVALUE") || strings.Contains(out, "cfut_SECRETVALUE") {
+				t.Errorf("the token leaked: %v\n%s", err, out)
+			}
+			if _, statErr := os.Stat(filepath.Join(state, "put-1")); statErr == nil {
+				t.Error("wrote to Vault")
+			}
+		})
+	}
+}
+
+func TestCloudflareTokenAcceptsAnEmptyZoneListButNotAnInconclusiveProbe(t *testing.T) {
+	_, state := tunnelRepo(t)
+	f := tunnelAPI(t, "active", 200)
+	f.handle("GET /zones", func(w http.ResponseWriter, r *http.Request) { f.reply(w, []cfZone{}) })
+	giveToken(t, "cfut_SECRETVALUE")
+	if err := cloudflareToken(opts{cloud: "oci", yes: true}); err != nil {
+		t.Fatalf("an empty zone list: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "put-1")); err != nil {
+		t.Error("did not write to Vault")
+	}
+
+	// A server error says nothing about the token's permissions, so the token is not stored.
+	_, state = tunnelRepo(t)
+	f = tunnelAPI(t, "active", 200)
+	f.handle("GET "+"/accounts/"+testAccount+"/workers/scripts", func(w http.ResponseWriter, r *http.Request) { f.fail(w, 500, 10000, "try again") })
+	giveToken(t, "cfut_SECRETVALUE")
+	var err error
+	captureStderr(t, func() { err = cloudflareToken(opts{cloud: "oci", yes: true}) })
+	if err == nil || !strings.Contains(err.Error(), "could not check") {
+		t.Errorf("err = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(state, "put-1")); statErr == nil {
+		t.Error("wrote to Vault")
 	}
 }
 
