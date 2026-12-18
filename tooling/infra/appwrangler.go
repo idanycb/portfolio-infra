@@ -32,6 +32,56 @@ var forbiddenWranglerKeys = []string{"route", "routes", "build", "site"}
 // implicitWranglerFiles are files wrangler reads on its own and that could change what it deploys.
 var implicitWranglerFiles = []string{"wrangler.toml", "wrangler.json", ".wrangler", ".dev.vars", ".env"}
 
+// artifactForbiddenNames may not appear as any path segment in the artifact. npm, yarn and pnpm read
+// them from the working directory, so they could redirect the registry or supply a local wrangler.
+var artifactForbiddenNames = []string{".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "node_modules"}
+
+// forbiddenSegment returns the forbidden name that rel (slash separated) contains as a path segment, or "".
+func forbiddenSegment(rel string) string {
+	for _, seg := range strings.Split(rel, "/") {
+		for _, f := range artifactForbiddenNames {
+			if strings.EqualFold(seg, f) {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
+// checkArtifactTree walks an unpacked artifact and rejects forbidden names, symlinks and special files.
+func checkArtifactTree(dir string) error {
+	var problems []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == dir {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		switch f := forbiddenSegment(rel); {
+		case f != "":
+			problems = append(problems, fmt.Sprintf("%s contains %s, which npm would read", rel, f))
+		case d.Type()&fs.ModeSymlink != 0:
+			problems = append(problems, rel+" is a symlink")
+		case !d.IsDir() && !d.Type().IsRegular():
+			problems = append(problems, rel+" is not a regular file")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("the artifact fails the content rules:\n  %s", strings.Join(problems, "\n  "))
+	}
+	return nil
+}
+
 // lockfiles are copied when present. The deploy job installs nothing, so they are for the record.
 var lockfiles = []string{"pnpm-lock.yaml", "package-lock.json", "yarn.lock"}
 
@@ -130,6 +180,8 @@ func checkWrangler(a app, dir string) (main string, err error) {
 		problems = append(problems, `"main" must name the Worker source`)
 	case path.IsAbs(main) || main == ".." || strings.HasPrefix(main, "../"):
 		problems = append(problems, fmt.Sprintf(`"main" %q must stay inside the repo`, cfg.Main))
+	case hiddenOrModules(main):
+		problems = append(problems, fmt.Sprintf(`"main" %q must not sit under a dot-name or node_modules`, cfg.Main))
 	default:
 		if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(main))); err != nil || !fi.Mode().IsRegular() {
 			problems = append(problems, fmt.Sprintf(`"main" %q is not a file in the app repo`, cfg.Main))
@@ -144,6 +196,16 @@ func checkWrangler(a app, dir string) (main string, err error) {
 		return "", fmt.Errorf("%s fails the app contract:\n  %s", wranglerFile, strings.Join(problems, "\n  "))
 	}
 	return main, nil
+}
+
+// hiddenOrModules reports a cleaned path with a segment that starts with "." or is node_modules.
+func hiddenOrModules(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if strings.HasPrefix(seg, ".") || seg == "node_modules" {
+			return true
+		}
+	}
+	return false
 }
 
 func findAppArg(name string) (app, error) {
@@ -164,6 +226,9 @@ func cmdWranglerCheck(o opts) error {
 		return err
 	}
 	if _, err := checkWrangler(a, o.args[1]); err != nil {
+		return err
+	}
+	if err := checkArtifactTree(o.args[1]); err != nil {
 		return err
 	}
 	okf("%s follows the app contract for Worker %s.", wranglerFile, a.Worker)
@@ -235,6 +300,11 @@ func packApp(a app, dir, outFile string) (int, error) {
 		}
 	}
 	slices.Sort(names)
+	for _, n := range names {
+		if f := forbiddenSegment(n); f != "" {
+			return 0, fmt.Errorf("pack: %s contains %s, which npm would read at deploy", n, f)
+		}
+	}
 
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)

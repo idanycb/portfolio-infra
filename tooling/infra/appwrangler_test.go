@@ -89,6 +89,10 @@ func TestWranglerCheckRejectsWhatTheGoCommandOwns(t *testing.T) {
 		"assets":        {`"./out"`, `"./dist"`, `"assets.directory" must be "./out"`},
 		"main escapes":  {`"src/worker.js"`, `"../worker.js"`, "must stay inside the repo"},
 		"main missing":  {`"src/worker.js"`, `"src/nope.js"`, "is not a file"},
+		"main npmrc":    {`"src/worker.js"`, `".npmrc"`, "must not sit under"},
+		"main modules":  {`"src/worker.js"`, `"node_modules/x.js"`, "must not sit under"},
+		"main hidden":   {`"src/worker.js"`, `".hidden/w.js"`, "must not sit under"},
+		"main nested":   {`"src/worker.js"`, `"src/.x/w.js"`, "must not sit under"},
 		"not jsonc":     {`"name": "site",`, `name: site`, "not valid JSONC"},
 	}
 	for name, c := range cases {
@@ -203,5 +207,37 @@ func TestPackAppTakesAWorkerFileAtTheRoot(t *testing.T) {
 	}
 	if got := tarNames(t, out); !slices.Contains(got, "worker.js") || slices.Contains(got, "src/worker.js") {
 		t.Errorf("tarball holds %v", got)
+	}
+}
+
+func TestPackAppRefusesNpmConfigAndNodeModules(t *testing.T) {
+	for _, f := range []string{"src/node_modules/a.js", "src/.npmrc", "src/sub/.yarnrc.yml", "src/.pnpmfile.cjs", "out/node_modules/wrangler/package.json", "out/.yarnrc"} {
+		files := goodApp()
+		files[f] = "x"
+		out := filepath.Join(t.TempDir(), "app.tar.gz")
+		if _, err := packApp(siteCatalogApp(t), appDir(t, files), out); err == nil || !strings.Contains(err.Error(), "npm would read") {
+			t.Errorf("%s: err = %v", f, err)
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Errorf("%s: a tarball was written despite the failure", f)
+		}
+	}
+}
+
+func TestCheckArtifactTree(t *testing.T) {
+	if err := checkArtifactTree(appDir(t, map[string]string{"wrangler.jsonc": "{}", "package.json": "{}", "src/worker.js": "x", "out/index.html": "x"})); err != nil {
+		t.Errorf("clean tree: err = %v", err)
+	}
+	for _, f := range []string{".npmrc", "node_modules/wrangler/package.json", "out/x/.yarnrc.yml", "src/.pnpmfile.cjs"} {
+		if err := checkArtifactTree(appDir(t, map[string]string{"wrangler.jsonc": "{}", f: "x"})); err == nil || !strings.Contains(err.Error(), f) {
+			t.Errorf("%s: err = %v", f, err)
+		}
+	}
+	dir := appDir(t, map[string]string{"wrangler.jsonc": "{}", "out/index.html": "x"})
+	if err := os.Symlink("index.html", filepath.Join(dir, "out", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkArtifactTree(dir); err == nil || !strings.Contains(err.Error(), "out/link is a symlink") {
+		t.Errorf("symlink: err = %v", err)
 	}
 }
