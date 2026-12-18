@@ -10,5 +10,6 @@ resources:
   - tunnel-token-watcher.yaml
   - admission-params.yaml
   - admission-pod-spec.yaml
+  - admission-config-lock.yaml
   - admission-no-exec.yaml
   - admission-token-request.yaml

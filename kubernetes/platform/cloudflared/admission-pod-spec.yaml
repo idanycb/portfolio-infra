@@ -1,8 +1,10 @@
-# Only the Deployment's pod may use the cloudflared service account.
-# That account is the one the token gateway trusts for /token, so a pod that runs anything else under it could
-# send the account's token (or the tunnel token it fetches) somewhere else. A pod with that service account must
-# run exactly the images, commands, arguments and endpoint env of deployment.yaml (copied into the
-# cloudflared-pod-spec ConfigMap) and have no sidecars. Image and command bumps touch both files.
+# Only the Deployment's pod may use the cloudflared service account, and only the CronJob's pod the
+# tunnel-token-watcher one.
+# Both accounts are trusted by the token gateway (cloudflared for /token, the watcher for /version), so a pod that
+# runs anything else under one of them could send the account's token (or the tunnel token it fetches) somewhere
+# else. A pod with either service account must run exactly the images, commands, arguments and endpoint env of
+# deployment.yaml or tunnel-token-watcher.yaml (copied into the cloudflared-pod-spec ConfigMap) and have no
+# sidecars. Image and command bumps touch both files.
 # Break-glass: a cluster-admin deletes the binding.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -63,6 +65,58 @@ metadata:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
   policyName: cloudflared-pod-spec
+  validationActions: ["Deny"]
+  paramRef:
+    name: cloudflared-pod-spec
+    namespace: cloudflared
+    parameterNotFoundAction: Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tunnel-token-watcher-pod-spec
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: cloudflared
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: uses-tunnel-token-watcher-service-account
+      expression: "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'tunnel-token-watcher'"
+  validations:
+    - expression: "(!has(object.spec.initContainers) || object.spec.initContainers.size() == 0) && object.spec.containers.size() == 1"
+      message: "A pod using the tunnel-token-watcher service account has exactly one container and no init containers."
+    - expression: >-
+        object.spec.containers.all(c,
+          c.image == params.data.watcherImage &&
+          has(c.command) && c.command == ['sh', '-c', string(params.data.watcherScript)] &&
+          (!has(c.args) || c.args.size() == 0) &&
+          !has(c.envFrom) &&
+          has(c.env) && c.env.size() == 1 && c.env[0].name == 'HOST' && !has(c.env[0].value) &&
+          has(c.env[0].valueFrom) && has(c.env[0].valueFrom.configMapKeyRef) &&
+          c.env[0].valueFrom.configMapKeyRef.name == params.data.endpointConfigMap &&
+          c.env[0].valueFrom.configMapKeyRef.key == params.data.endpointKey)
+      message: "The container must be the pinned watcher: same image, command and HOST endpoint as the tunnel-token-watcher CronJob."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tunnel-token-watcher-pod-spec
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: tunnel-token-watcher-pod-spec
   validationActions: ["Deny"]
   paramRef:
     name: cloudflared-pod-spec
