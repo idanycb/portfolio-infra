@@ -1,0 +1,60 @@
+# Every namespace must enforce Pod Security `restricted`, whoever creates it.
+# Pod Security only applies where a namespace carries the label, and OKE's default level is privileged, so a
+# namespace created without the label (or labelled privileged) would let a pod take root on a node. The
+# workloads project may create Namespaces, so this closes that gap for every creator. The label must be
+# `restricted` and the version label absent or `latest` (a pinned version would freeze the checks).
+# Exempt: kube-system, kube-public, kube-node-lease and default (built in or owned by OKE; kube-system runs
+# Calico and the OKE add-ons privileged). An UPDATE that leaves the pod-security.kubernetes.io/* labels as they
+# were also passes, so namespaces that predate this policy keep working (finalizer updates during deletion).
+# Break-glass: a cluster-admin deletes the binding.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: namespace-pod-security
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: not-built-in
+      expression: "!(object.metadata.name in ['kube-system', 'kube-public', 'kube-node-lease', 'default'])"
+  variables:
+    - name: compliant
+      expression: >-
+        has(object.metadata.labels) &&
+        'pod-security.kubernetes.io/enforce' in object.metadata.labels &&
+        object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'restricted' &&
+        (!('pod-security.kubernetes.io/enforce-version' in object.metadata.labels) ||
+          object.metadata.labels['pod-security.kubernetes.io/enforce-version'] == 'latest')
+    - name: newPsa
+      expression: >-
+        has(object.metadata.labels) ?
+          object.metadata.labels.filter(k, k.startsWith('pod-security.kubernetes.io/')).map(k, k + '=' + object.metadata.labels[k]) :
+          []
+    - name: oldPsa
+      expression: >-
+        (request.operation == 'UPDATE' && oldObject != null && has(oldObject.metadata.labels)) ?
+          oldObject.metadata.labels.filter(k, k.startsWith('pod-security.kubernetes.io/')).map(k, k + '=' + oldObject.metadata.labels[k]) :
+          []
+  validations:
+    - expression: >-
+        variables.compliant ||
+        (request.operation == 'UPDATE' &&
+          variables.newPsa.all(x, x in variables.oldPsa) && variables.oldPsa.all(x, x in variables.newPsa))
+      message: "Namespaces must enforce Pod Security restricted: set pod-security.kubernetes.io/enforce=restricted (only kube-system, kube-public, kube-node-lease and default are exempt)."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: namespace-pod-security
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: namespace-pod-security
+  validationActions: ["Deny"]
