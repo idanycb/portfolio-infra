@@ -1,5 +1,6 @@
 # Key properties of the tunnel-token stack, offline: the oci and tls providers and the network stack's
-# remote state are mocked, so no credentials, state or cloud calls.
+# remote state are mocked, so no credentials, state or cloud calls. The OCI lookups that confirm the remote
+# state's subnet, NSGs and NAT Gateway are mocked as well.
 #
 # Run:  .claude/skills/verify-terraform/scripts/verify.sh offline stacks/oci/tunnel-token
 
@@ -13,6 +14,41 @@ mock_provider "oci" {
         { id = "ocid1.compartment.oc1..delivery", name = "tunnel-delivery", compartment_id = "ocid1.compartment.oc1..portfolio" },
         { id = "ocid1.compartment.oc1..network", name = "network", compartment_id = "ocid1.compartment.oc1..portfolio" },
       ]
+    }
+  }
+
+  # What OCI says about the IDs in the network stack's remote state, which CI can write.
+  override_data {
+    target = data.oci_core_subnet.functions
+    values = {
+      id             = "ocid1.subnet.oc1..functions"
+      compartment_id = "ocid1.compartment.oc1..network"
+      vcn_id         = "ocid1.vcn.oc1..main"
+    }
+  }
+
+  override_data {
+    target = data.oci_core_network_security_group.tunnel_gateway
+    values = {
+      id             = "ocid1.networksecuritygroup.oc1..gateway"
+      compartment_id = "ocid1.compartment.oc1..network"
+      vcn_id         = "ocid1.vcn.oc1..main"
+    }
+  }
+
+  override_data {
+    target = data.oci_core_network_security_group.tunnel_functions
+    values = {
+      id             = "ocid1.networksecuritygroup.oc1..functions"
+      compartment_id = "ocid1.compartment.oc1..network"
+      vcn_id         = "ocid1.vcn.oc1..main"
+    }
+  }
+
+  override_data {
+    target = data.oci_core_nat_gateways.this
+    values = {
+      nat_gateways = [{ id = "ocid1.natgateway.oc1..mock", nat_ip = "203.0.113.10", vcn_id = "ocid1.vcn.oc1..main", compartment_id = "ocid1.compartment.oc1..network", state = "AVAILABLE" }]
     }
   }
 
@@ -56,7 +92,8 @@ override_data {
   target = data.terraform_remote_state.network
   values = {
     outputs = {
-      nat_gateway_public_ip = "203.0.113.10"
+      # Deliberately not the NAT Gateway's real IP (203.0.113.10): the stack must not use it.
+      nat_gateway_public_ip = "198.51.100.99"
       subnet_ids = {
         functions = "ocid1.subnet.oc1..functions"
         pods      = "ocid1.subnet.oc1..pods"
@@ -331,6 +368,38 @@ run "unexpected_secret_reads_email_the_operator" {
   }
 }
 
+run "changes_to_the_functions_secrets_and_policies_email_the_operator" {
+  command = apply
+
+  assert {
+    condition = (
+      oci_sch_service_connector.changes.source[0].kind == "logging" &&
+      toset([for l in oci_sch_service_connector.changes.source[0].log_sources : "${l.compartment_id}/${l.log_group_id}"]) == toset([
+        "ocid1.compartment.oc1..tunnel/_Audit",
+        "ocid1.compartment.oc1..delivery/_Audit",
+        "ocid1.compartment.oc1..portfolio/_Audit",
+      ]) &&
+      oci_sch_service_connector.changes.target[0].kind == "notifications" &&
+      oci_sch_service_connector.changes.target[0].topic_id == oci_ons_notification_topic.secret_reads.id &&
+      oci_sch_service_connector.changes.compartment_id == "ocid1.compartment.oc1..tunnel"
+    )
+    error_message = "The change connector lives in tunnel, reads the _Audit logs of tunnel, tunnel-delivery and the parent compartment, and publishes to the alert topic."
+  }
+
+  assert {
+    condition = alltrue([
+      for name in ["UpdateFunction", "UpdateApplication", "UpdateSecret", "CreatePolicy", "UpdatePolicy", "DeletePolicy"] :
+      strcontains(oci_sch_service_connector.changes.tasks[0].condition, "data.eventName='${name}'")
+    ])
+    error_message = "The change filter must match UpdateFunction, UpdateApplication, UpdateSecret, CreatePolicy, UpdatePolicy and DeletePolicy."
+  }
+
+  assert {
+    condition     = strcontains(oci_sch_service_connector.changes.tasks[0].condition, "(data.eventName='UpdateSecret' and data.identity.principalId!='ocid1.fnfunc.oc1..rotate')")
+    error_message = "UpdateSecret must exclude the rotation function, which writes each new tunnel token."
+  }
+}
+
 run "outputs_name_what_the_cli_and_the_manifests_need" {
   command = apply
 
@@ -365,4 +434,74 @@ run "images_must_be_pinned_by_digest" {
   }
 
   expect_failures = [var.rotate_image]
+}
+
+run "cluster_egress_ip_comes_from_the_nat_gateway_lookup_not_remote_state" {
+  command = apply
+
+  assert {
+    condition     = oci_functions_function.rotate.config["CLUSTER_EGRESS_IP"] == "203.0.113.10"
+    error_message = "CLUSTER_EGRESS_IP must be the NAT Gateway's IP looked up in OCI, never the remote state's copy."
+  }
+}
+
+run "subnet_outside_the_network_compartment_fails" {
+  command = plan
+
+  override_data {
+    target = data.oci_core_subnet.functions
+    values = {
+      id             = "ocid1.subnet.oc1..functions"
+      compartment_id = "ocid1.compartment.oc1..elsewhere"
+      vcn_id         = "ocid1.vcn.oc1..main"
+    }
+  }
+
+  expect_failures = [data.oci_core_subnet.functions]
+}
+
+run "nsg_outside_the_network_compartment_fails" {
+  command = plan
+
+  override_data {
+    target = data.oci_core_network_security_group.tunnel_functions
+    values = {
+      id             = "ocid1.networksecuritygroup.oc1..functions"
+      compartment_id = "ocid1.compartment.oc1..elsewhere"
+      vcn_id         = "ocid1.vcn.oc1..main"
+    }
+  }
+
+  expect_failures = [data.oci_core_network_security_group.tunnel_functions]
+}
+
+run "nsg_on_another_vcn_fails" {
+  command = plan
+
+  override_data {
+    target = data.oci_core_network_security_group.tunnel_gateway
+    values = {
+      id             = "ocid1.networksecuritygroup.oc1..gateway"
+      compartment_id = "ocid1.compartment.oc1..network"
+      vcn_id         = "ocid1.vcn.oc1..other"
+    }
+  }
+
+  expect_failures = [data.oci_core_network_security_group.tunnel_gateway]
+}
+
+run "no_single_nat_gateway_fails" {
+  command = plan
+
+  override_data {
+    target = data.oci_core_nat_gateways.this
+    values = {
+      nat_gateways = [
+        { id = "ocid1.natgateway.oc1..a", nat_ip = "203.0.113.10", vcn_id = "ocid1.vcn.oc1..main", compartment_id = "ocid1.compartment.oc1..network", state = "AVAILABLE" },
+        { id = "ocid1.natgateway.oc1..b", nat_ip = "203.0.113.11", vcn_id = "ocid1.vcn.oc1..main", compartment_id = "ocid1.compartment.oc1..network", state = "AVAILABLE" },
+      ]
+    }
+  }
+
+  expect_failures = [data.oci_core_nat_gateways.this]
 }

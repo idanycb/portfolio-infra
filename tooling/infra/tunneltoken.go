@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -208,6 +210,12 @@ func cloudflareToken(o opts) error {
 		return fmt.Errorf("read the tunnel with the token (does it have Cloudflare Tunnel Read?): %w", err)
 	}
 	okf("The token is active and can read tunnel %s.", tunnel.ID)
+	if err := probeTunnelTokenIsNarrow(c); err != nil {
+		return err
+	}
+	okf("The token cannot list API tokens, list the account's zones or list its Workers.")
+	infof("Also add a Client IP Address Filtering to the token in the dashboard (the token's Edit page), so a leaked copy is useless elsewhere.")
+	infof("This laptop uses the token during this command, so the filter must allow this laptop's public IP at this moment; add the other addresses that use it as well.")
 
 	fmt.Fprintf(os.Stderr, "Store a new version of the Vault secret cloudflare-api-token for account %s, tunnel %s.\n", cfg.AccountID, tunnel.ID)
 	if err := confirm("store", "Proceed?", o.yes); err != nil {
@@ -222,6 +230,41 @@ func cloudflareToken(o opts) error {
 	}
 	okf("Stored a new version of cloudflare-api-token.")
 	infof("The old token is not deleted automatically. Delete it in the dashboard once the next rotation has worked (infra tunnel-rotate).")
+	return nil
+}
+
+// probeTunnelTokenIsNarrow checks that the token has no more than the tunnel permissions. The token
+// cannot read its own policy, so it asks for things a tunnel-only token must be refused. A probe that
+// fails for any reason but a Cloudflare refusal proves nothing, so that refuses too.
+func probeTunnelTokenIsNarrow(c *cfClient) error {
+	probes := []struct {
+		what string
+		path string
+		q    url.Values
+		// open reports whether a successful answer means the token can do it.
+		open func(raw json.RawMessage) bool
+	}{
+		{"list the account's API tokens", c.account("/tokens"), url.Values{"per_page": {"5"}}, func(json.RawMessage) bool { return true }},
+		{"list the account's zones", "/zones", url.Values{"account.id": {c.accountID}, "per_page": {"5"}}, func(raw json.RawMessage) bool {
+			var zones []json.RawMessage
+			return json.Unmarshal(raw, &zones) != nil || len(zones) > 0
+		}},
+		{"list the account's Workers scripts", c.account("/workers/scripts"), url.Values{"per_page": {"5"}}, func(json.RawMessage) bool { return true }},
+	}
+	for _, p := range probes {
+		env, err := c.call(http.MethodGet, p.path, p.q, nil)
+		if err == nil {
+			if !p.open(env.Result) {
+				continue
+			}
+			return fmt.Errorf("refusing to store the token: it can %s (GET %s). It must have only %s", p.what, p.path, strings.Join(tunnelPermissions, " and "))
+		}
+		var f *apiFailure
+		if errors.As(err, &f) && f.status >= 400 && f.status < 500 && f.status != http.StatusRequestTimeout && f.status != http.StatusTooManyRequests {
+			continue // refused, as it should be
+		}
+		return fmt.Errorf("could not check that the token cannot %s (GET %s), so it is not stored: %w", p.what, p.path, err)
+	}
 	return nil
 }
 

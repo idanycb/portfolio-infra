@@ -118,3 +118,33 @@ func TestSmokeKeepsTheIDOfWhatItCouldNotDelete(t *testing.T) {
 		t.Errorf("ids = %q %q %q", s.dnsID, s.appID, s.tokenID)
 	}
 }
+
+func TestSmokeKeepsAccessWhileTheDNSRecordIsStillThere(t *testing.T) {
+	f, s := publicAPI(t)
+	f.handle("DELETE /zones/zone1/dns_records/d1", func(w http.ResponseWriter, r *http.Request) { f.fail(w, 500, 10000, "try again") })
+	s.dnsID, s.appID, s.tokenID = "d1", "a1", "t1"
+	var err error
+	out := captureStderr(t, func() { err = s.deletePublicResources() })
+	if err == nil {
+		t.Fatal("a failed DNS delete was not reported")
+	}
+	if got := f.callList(); got != "DELETE /zones/zone1/dns_records/d1" {
+		t.Errorf("calls after the failed DNS delete:\n%s", got)
+	}
+	if s.dnsID != "d1" || s.appID != "a1" || s.tokenID != "t1" {
+		t.Errorf("ids = %q %q %q", s.dnsID, s.appID, s.tokenID)
+	}
+	if !strings.Contains(out, "Access still guards it") {
+		t.Errorf("warning:\n%s", out)
+	}
+
+	// Once the record is gone, the rerun removes the rest.
+	f.handle("DELETE /zones/zone1/dns_records/d1", func(w http.ResponseWriter, r *http.Request) { f.reply(w, map[string]string{"id": "d1"}) })
+	f.calls = nil
+	if err := s.deletePublicResources(); err != nil {
+		t.Fatal(err)
+	}
+	if s.dnsID != "" || s.appID != "" || s.tokenID != "" {
+		t.Errorf("ids = %q %q %q", s.dnsID, s.appID, s.tokenID)
+	}
+}

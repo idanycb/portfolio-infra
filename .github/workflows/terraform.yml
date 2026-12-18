@@ -43,6 +43,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache: false  # an app build runs untrusted code and could poison a shared cache
       - id: find
         env:
           EVENT: ${{ github.event_name }}
@@ -133,6 +134,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache: false  # an app build runs untrusted code and could poison a shared cache
       - env:
           STACK: ${{ matrix.stack }}
         run: go run ./tooling/infra validate "$STACK"
@@ -163,6 +165,9 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache: false  # an app build runs untrusted code and could poison a shared cache
+      - name: Check the Go modules against go.sum
+        run: go mod verify
       - name: Install OCI CLI
         run: pipx install "oci-cli==${OCI_CLI_VERSION}"
       - name: OCI session from GitHub OIDC

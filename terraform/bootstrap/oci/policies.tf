@@ -9,7 +9,10 @@ locals {
     { permission = "inspect compartments", scope = "compartment ${var.parent_compartment_name}" },
 
     { permission = "manage virtual-network-family", scope = "compartment network" },
-    { permission = "manage bastion-family", scope = "compartment network" },
+    # CI manages the Bastion but cannot open sessions (BASTION_SESSION_CREATE is part of `manage` on bastion-session):
+    # https://docs.oracle.com/en-us/iaas/Content/Bastion/Reference/bastionpolicyreference.htm
+    # Only `infra tunnel` on the laptop (the local group) needs sessions.
+    { permission = "manage bastion-family", scope = "compartment network", ci_conditions = ["request.permission != 'BASTION_SESSION_CREATE'"] },
     # CreateBastion also checks these in the Bastion's compartment (Bastion IAM policy reference).
     { permission = "read instance-family", scope = "compartment network" },
     { permission = "read instance-agent-plugins", scope = "compartment network" },
@@ -49,7 +52,9 @@ locals {
     # and its email subscription, all in tunnel. Creating a subscription needs `use` on the topic, which manage includes.
     [for p in ["serviceconnectors", "ons-topics"] : { permission = "manage ${p}", scope = "compartment ${local.tunnel_compartment}" }],
     # Creating a connector with an _Audit source needs read access to the audit events it reads (404 otherwise).
-    [{ permission = "read audit-events", scope = "compartment ${local.tunnel_compartment}" }],
+    # The change alert also reads tunnel-delivery's and the parent's audit log, where every policy lives (it covers the
+    # parent's whole subtree, read-only).
+    [for scope in [local.tunnel_compartment, local.tunnel_delivery_compartment, var.parent_compartment_name] : { permission = "read audit-events", scope = "compartment ${scope}" }],
     # Functions and API Gateway attach their VNICs to the functions subnet and its NSGs in network.
     [for p in ["subnets", "vnics", "network-security-groups"] : { permission = "use ${p}", scope = "compartment network" }],
   )
@@ -77,7 +82,7 @@ locals {
 
   ci_statements = [
     for g in concat(local.runner_grants, local.ci_only_grants) :
-    "Allow any-user to ${g.permission} in ${g.scope} where all { ${join(", ", concat(local.ci_principal_conditions, try(g.conditions, [])))} }"
+    "Allow any-user to ${g.permission} in ${g.scope} where all { ${join(", ", concat(local.ci_principal_conditions, try(g.conditions, []), try(g.ci_conditions, [])))} }"
   ]
 
   # VCN-Native pod networking acts as the cluster itself. Its cluster OCID doesn't exist yet when this
@@ -103,12 +108,15 @@ locals {
     "Allow dynamic-group ${local.tunnel_dynamic_groups.gateway} to use functions-family in compartment ${local.tunnel_delivery_compartment}",
   ]
 
-  # Lets the secret read alert's service connector (in tunnel) publish to its topic (in tunnel). Oracle's default
+  # Lets the alert service connectors (in tunnel) publish to their topic (in tunnel). Oracle's default
   # policy for a Notifications target is this statement, scoped to the topic's compartment and the connector's compartment:
   # https://docs.oracle.com/iaas/Content/connector-hub/overview.htm
   tunnel_alert_statements = [
     "Allow any-user to use ons-topics in compartment ${local.tunnel_compartment} where all { request.principal.type = 'serviceconnector', request.principal.compartment.id = '${local.tunnel_compartment_id}' }",
     "Allow any-user to read log-content in compartment ${local.tunnel_compartment} where all { request.principal.type = 'serviceconnector', request.principal.compartment.id = '${local.tunnel_compartment_id}' }",
+    # The change alert's connector (also in tunnel) reads the _Audit logs of tunnel-delivery and the parent compartment.
+    "Allow any-user to read log-content in compartment ${local.tunnel_delivery_compartment} where all { request.principal.type = 'serviceconnector', request.principal.compartment.id = '${local.tunnel_compartment_id}' }",
+    "Allow any-user to read log-content in compartment ${var.parent_compartment_name} where all { request.principal.type = 'serviceconnector', request.principal.compartment.id = '${local.tunnel_compartment_id}' }",
   ]
 
   objectstorage_statements = [
@@ -156,7 +164,7 @@ module "policies" {
       }
       "TUNNEL-TOKEN-POLICY" = {
         name           = "tunnel-token-policy"
-        description    = "Least privilege for the tunnel token functions, the vault secrets that call them, the API gateway and the secret read alert."
+        description    = "Least privilege for the tunnel token functions, the vault secrets that call them, the API gateway and the secret read and change alerts."
         compartment_id = local.compartment_keys.parent
         statements     = concat(local.tunnel_statements, local.tunnel_alert_statements)
         freeform_tags  = var.freeform_tags
