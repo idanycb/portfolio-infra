@@ -154,6 +154,11 @@ var (
 	externalPods       = map[string][]map[string]string{"kube-system": {{"k8s-app": "kube-dns"}}}
 )
 
+// Namespaces that may skip Pod Security restricted and default-deny. kube-system is OKE-owned and runs Calico
+// and the OKE add-ons privileged; keep this in sync with the exemptions of the namespace-pod-security
+// admission policy.
+var psaExempt = []string{"kube-system"}
+
 func podTemplate(doc obj) (meta, spec obj) {
 	switch doc["kind"] {
 	case "Pod":
@@ -307,7 +312,7 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 	var errs []string
 	pods := map[string][]map[string]string{}
 	namespaces := map[string]map[string]string{}
-	var workloads, policies []located
+	var workloads, policies, quotas []located
 	var podSpecParams obj
 	for ns, labels := range externalNamespaces {
 		namespaces[ns] = maps.Clone(labels)
@@ -346,6 +351,8 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 					pods[docNS] = append(pods[docNS], strMap(meta["labels"]))
 				case kind == "NetworkPolicy":
 					policies = append(policies, located{app.Name, doc, docNS})
+				case kind == "ResourceQuota":
+					quotas = append(quotas, located{app.Name, doc, docNS})
 				case kind == "ConfigMap" && docNS == cloudflaredNamespace && str(m(doc, "metadata")["name"]) == cloudflaredSpecConfigMap:
 					podSpecParams = doc
 				case kind == "Namespace":
@@ -375,9 +382,22 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		}
 	}
 
-	// 2. Pod Security restricted wherever the namespace enforces it.
+	// 2. Every namespace outside psaExempt enforces Pod Security restricted at the latest version.
+	nsNames := make([]string, 0, len(namespaces))
+	for ns := range namespaces {
+		nsNames = append(nsNames, ns)
+	}
+	sort.Strings(nsNames)
+	for _, ns := range nsNames {
+		l := namespaces[ns]
+		if v := l["pod-security.kubernetes.io/enforce-version"]; !slices.Contains(psaExempt, ns) && (l["pod-security.kubernetes.io/enforce"] != "restricted" || (v != "" && v != "latest")) {
+			errs = append(errs, fmt.Sprintf("psa: namespace %s does not enforce Pod Security restricted", ns))
+		}
+	}
+
+	// 3. Pods in every non-exempt namespace must satisfy restricted, whatever the namespace labels say.
 	for _, w := range workloads {
-		if namespaces[w.ns]["pod-security.kubernetes.io/enforce"] != "restricted" {
+		if slices.Contains(psaExempt, w.ns) {
 			continue
 		}
 		_, spec := podTemplate(w.doc)
@@ -386,14 +406,9 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		}
 	}
 
-	// 3. Every namespace that enforces PSA needs a default-deny for ingress and egress.
-	nsNames := make([]string, 0, len(namespaces))
-	for ns := range namespaces {
-		nsNames = append(nsNames, ns)
-	}
-	sort.Strings(nsNames)
+	// 3b. Every non-exempt namespace needs a default-deny for ingress and egress.
 	for _, ns := range nsNames {
-		if namespaces[ns]["pod-security.kubernetes.io/enforce"] != "restricted" {
+		if slices.Contains(psaExempt, ns) {
 			continue
 		}
 		found := slices.ContainsFunc(policies, func(p located) bool {
@@ -405,6 +420,15 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		})
 		if !found {
 			errs = append(errs, fmt.Sprintf("netpol: namespace %s has no default-deny for Ingress and Egress", ns))
+		}
+	}
+
+	// 3c. Every dev-* namespace caps its pod count with a ResourceQuota.
+	for _, ns := range nsNames {
+		if strings.HasPrefix(ns, "dev-") && !slices.ContainsFunc(quotas, func(q located) bool {
+			return q.ns == ns && m(q.doc, "spec", "hard")["pods"] != nil
+		}) {
+			errs = append(errs, fmt.Sprintf("quota: namespace %s has no ResourceQuota that caps pods", ns))
 		}
 	}
 
@@ -454,10 +478,13 @@ func checkRendered(root string, apps []renderedApp) ([]string, string, error) {
 		}
 	}
 
-	// 5. The cloudflared admission policy's expected values still equal the Deployment.
+	// 5. The cloudflared and tunnel-token-watcher admission policies' expected values still equal the Deployment and the CronJob.
 	for _, w := range workloads {
 		if w.ns == cloudflaredNamespace && str(w.doc["kind"]) == "Deployment" && str(m(w.doc, "metadata")["name"]) == "cloudflared" {
 			errs = append(errs, cloudflaredSpecDrift(w.doc, podSpecParams)...)
+		}
+		if w.ns == cloudflaredNamespace && str(w.doc["kind"]) == "CronJob" && str(m(w.doc, "metadata")["name"]) == "tunnel-token-watcher" {
+			errs = append(errs, watcherSpecDrift(w.doc, podSpecParams)...)
 		}
 	}
 
@@ -513,17 +540,44 @@ func cloudflaredSpecDrift(deployment, params obj) []string {
 	} else {
 		errs = append(errs, "admission: the fetch-token init container must have exactly one env var, HOST from a ConfigMap")
 	}
-	keys := make([]string, 0, len(want))
-	for k := range want {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	return append(errs, paramsDrift(want, data, "cloudflared Deployment", "deployment.yaml")...)
+}
+
+// paramsDrift reports every key of want whose value differs in the ConfigMap data.
+func paramsDrift(want, data map[string]string, from, file string) []string {
+	var errs []string
+	for _, k := range slices.Sorted(maps.Keys(want)) {
 		if data[k] != want[k] {
-			errs = append(errs, fmt.Sprintf("admission: %s in ConfigMap %s differs from the cloudflared Deployment (copy it from deployment.yaml)", k, cloudflaredSpecConfigMap))
+			errs = append(errs, fmt.Sprintf("admission: %s in ConfigMap %s differs from the %s (copy it from %s)", k, cloudflaredSpecConfigMap, from, file))
 		}
 	}
 	return errs
+}
+
+// watcherSpecDrift does the same for the tunnel-token-watcher CronJob and the tunnel-token-watcher-pod-spec
+// ValidatingAdmissionPolicy, which also reads the cloudflared-pod-spec ConfigMap.
+func watcherSpecDrift(cronJob, params obj) []string {
+	if params == nil {
+		return []string{"admission: ConfigMap cloudflared/" + cloudflaredSpecConfigMap + " is missing, so the tunnel-token-watcher pod policy has no parameters"}
+	}
+	_, spec := podTemplate(cronJob)
+	main := list(spec["containers"])
+	if len(main) != 1 || len(list(spec["initContainers"])) != 0 {
+		return []string{"admission: the tunnel-token-watcher CronJob must have exactly one container and no init containers"}
+	}
+	c := m(main[0])
+	want := map[string]string{"watcherImage": str(c["image"]), "watcherScript": "<the container command must be: sh -c SCRIPT>"}
+	if cmd := strs(c["command"]); len(cmd) == 3 && cmd[0] == "sh" && cmd[1] == "-c" {
+		want["watcherScript"] = cmd[2]
+	}
+	var errs []string
+	if env := list(c["env"]); len(env) == 1 && str(m(env[0])["name"]) == "HOST" {
+		ref := m(env[0], "valueFrom", "configMapKeyRef")
+		want["endpointConfigMap"], want["endpointKey"] = str(ref["name"]), str(ref["key"])
+	} else {
+		errs = append(errs, "admission: the tunnel-token-watcher container must have exactly one env var, HOST from a ConfigMap")
+	}
+	return append(errs, paramsDrift(want, strMap(params["data"]), "tunnel-token-watcher CronJob", "tunnel-token-watcher.yaml")...)
 }
 
 func strs(v any) []string {

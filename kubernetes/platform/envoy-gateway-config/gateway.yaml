@@ -1,3 +1,6 @@
+# One listener per app hostname, each accepting routes only from its app's namespace (matched on the API-server-set
+# label kubernetes.io/metadata.name, which a workload can't change). A new app adds its listener here (platform-owned),
+# so a workload can't claim another app's hostname. Hostnames with no listener get 404.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -6,12 +9,15 @@ metadata:
 spec:
   gatewayClassName: edge
   listeners:
-    - name: http
+    - name: echo
       port: 80
       protocol: HTTP
+      hostname: echo-smoke.danycb.com
       allowedRoutes:
         namespaces:
           from: Selector
           selector:
             matchLabels:
-              infra.danycb.com/gateway-access: edge
+              kubernetes.io/metadata.name: echo
+        kinds:
+          - kind: HTTPRoute

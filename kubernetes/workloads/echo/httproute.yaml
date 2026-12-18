@@ -7,7 +7,7 @@ spec:
   parentRefs:
     - name: edge
       namespace: envoy-gateway-system
-      sectionName: http
+      sectionName: echo
   hostnames:
     - echo-smoke.danycb.com
   rules:

@@ -1,0 +1,30 @@
+# Cluster-wide admission policies (Pod Security on every namespace, no host access). They are cluster-scoped;
+# kube-system is only the Application's nominal destination.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: admission
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/idanycb/portfolio-infra
+    targetRevision: main
+    path: kubernetes/platform/admission
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 3m
