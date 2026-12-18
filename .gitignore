@@ -24,6 +24,7 @@ bootstrap/cloud-init.yaml
 schemas/
 # go build ./tooling/infra output
 /infra
+/tooling/infra/infra
 
 # Claude Code local config, skills and worktrees
 .claude/
