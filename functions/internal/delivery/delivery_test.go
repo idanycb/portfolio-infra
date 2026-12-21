@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/idanycb/portfolio-infra/functions/internal/secret"
 )
@@ -27,6 +28,16 @@ type fakeVault struct {
 func (f *fakeVault) Version(_ context.Context, name string, stage secret.Stage) (secret.Version, error) {
 	f.name, f.stg = name, stage
 	return f.v, f.err
+}
+
+type fakeMetrics struct {
+	ages []time.Duration
+	err  error
+}
+
+func (f *fakeMetrics) TokenAge(_ context.Context, age time.Duration, _ time.Time) error {
+	f.ages = append(f.ages, age)
+	return f.err
 }
 
 // jwt builds an unsigned JWT with the given subject. The handler does not verify signatures.
@@ -48,7 +59,7 @@ func do(t *testing.T, h http.Handler, method, target, auth string) *httptest.Res
 
 func newHandler(f *fakeVault) (*Handler, *bytes.Buffer) {
 	logs := &bytes.Buffer{}
-	return New(f, slog.New(slog.NewJSONHandler(logs, nil))), logs
+	return New(f, &fakeMetrics{}, slog.New(slog.NewJSONHandler(logs, nil))), logs
 }
 
 func TestRoutes(t *testing.T) {
@@ -72,6 +83,37 @@ func TestRoutes(t *testing.T) {
 			}
 			if f.name != secret.TunnelTokenName || f.stg != secret.Current {
 				t.Fatalf("read %s %s", f.name, f.stg)
+			}
+		})
+	}
+}
+
+func TestOnlyVersionReportsTheTokenAge(t *testing.T) {
+	v := secret.Version{Number: 7, Content: tokenValue, Created: time.Now().Add(-48 * time.Hour)}
+	for _, tt := range []struct {
+		name, path, sub string
+		v               secret.Version
+		err             error
+		reports         int
+	}{
+		{"version", "/version", SubjectWatcher, v, nil, 1},
+		{"version when publishing fails", "/version", SubjectWatcher, v, errors.New("HTTP 500"), 1},
+		{"version without a creation time", "/version", SubjectWatcher, secret.Version{Number: 7}, nil, 0},
+		{"token", "/token", SubjectCloudflared, v, nil, 0},
+		{"refused", "/version", SubjectCloudflared, v, nil, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &fakeMetrics{err: tt.err}
+			h := New(&fakeVault{v: tt.v}, m, slog.New(slog.DiscardHandler))
+			rec := do(t, h, http.MethodGet, tt.path, "Bearer "+jwt(tt.sub))
+			if len(m.ages) != tt.reports {
+				t.Fatalf("reported %v", m.ages)
+			}
+			if tt.reports > 0 && (m.ages[0] < 48*time.Hour || m.ages[0] > 49*time.Hour) {
+				t.Fatalf("age %v", m.ages[0])
+			}
+			if tt.name != "refused" && rec.Code != http.StatusOK {
+				t.Fatalf("got %d: the metric must never fail the request", rec.Code)
 			}
 		})
 	}

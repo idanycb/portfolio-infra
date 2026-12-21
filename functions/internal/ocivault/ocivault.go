@@ -1,6 +1,6 @@
 // Package ocivault reads and writes the tunnel's secrets in OCI Vault.
 //
-// It is the only package that imports the OCI SDK. Secrets are found by name, so no OCID is
+// Only it and ocimetrics import the OCI SDK. Secrets are found by name, so no OCID is
 // configured: the vault ID is enough to read a bundle by name, and the compartment ID is
 // enough to resolve a secret's OCID when a version has to be written.
 package ocivault
@@ -119,7 +119,11 @@ func (s *Store) Version(ctx context.Context, name string, stage secret.Stage) (s
 	if err != nil {
 		return secret.Version{}, fmt.Errorf("read %s %s: content is not base64", name, stage)
 	}
-	return secret.Version{Number: *resp.VersionNumber, Content: string(raw)}, nil
+	v := secret.Version{Number: *resp.VersionNumber, Content: string(raw)}
+	if resp.TimeCreated != nil {
+		v.Created = resp.TimeCreated.Time
+	}
+	return v, nil
 }
 
 // SecretID resolves the OCID of the named, active secret in the configured vault and compartment.

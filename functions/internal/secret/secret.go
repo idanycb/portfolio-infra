@@ -4,6 +4,7 @@ package secret
 import (
 	"errors"
 	"strconv"
+	"time"
 )
 
 // Names of the two secrets, fixed by the tunnel-token contract.
@@ -24,6 +25,8 @@ const (
 type Version struct {
 	Number  int64
 	Content string
+	// Created is when the version was created, zero if Vault did not say.
+	Created time.Time
 }
 
 // String redacts the content so a stray log line cannot leak it.

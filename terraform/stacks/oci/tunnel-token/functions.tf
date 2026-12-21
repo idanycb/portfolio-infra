@@ -54,7 +54,9 @@ resource "oci_functions_function" "token" {
   timeout_in_seconds = 30
   freeform_tags      = local.tags
 
+  # METRIC_COMPARTMENT_ID is where /version publishes the token's age, for the overdue alarm (alerts.tf).
   config = {
-    VAULT_ID = oci_kms_vault.this.id
+    VAULT_ID              = oci_kms_vault.this.id
+    METRIC_COMPARTMENT_ID = local.tunnel_compartment_id
   }
 }

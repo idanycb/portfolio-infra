@@ -564,3 +564,21 @@ func TestNoValidEgressIPMeansNoEviction(t *testing.T) {
 		}
 	}
 }
+
+// The tunnel-token stack's alert matches this message in the invoke log.
+func TestOnlyFailedStepsLogTheAlertedMessage(t *testing.T) {
+	const alerted = "tunnel rotation step unsuccessful"
+	logs := &bytes.Buffer{}
+	s := &Service{Log: slog.New(slog.NewJSONHandler(logs, nil))}
+	s.finish(Request{Step: StepVerifyConnection}, ok(1, "fine"))
+	if strings.Contains(logs.String(), alerted) {
+		t.Fatalf("a successful step logged the alert: %s", logs)
+	}
+	for _, code := range []int{400, 404, 500} {
+		logs.Reset()
+		s.finish(Request{Step: StepPromotePendingVersion}, fail(code, "nope"))
+		if !strings.Contains(logs.String(), alerted) {
+			t.Fatalf("code %d did not log the alert: %s", code, logs)
+		}
+	}
+}

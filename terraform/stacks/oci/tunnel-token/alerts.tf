@@ -16,7 +16,7 @@
 resource "oci_ons_notification_topic" "secret_reads" {
   compartment_id = local.tunnel_compartment_id
   name           = "tunnel-secret-read-alerts"
-  description    = "Unexpected reads of the tunnel Vault's secrets and changes to the tunnel's functions, secrets and policies."
+  description    = "Unexpected reads of the tunnel Vault's secrets and changes to the tunnel's functions, secrets and policies, and failed or overdue rotations."
   freeform_tags  = local.tags
 }
 
@@ -75,6 +75,11 @@ resource "oci_sch_service_connector" "secret_reads" {
 # updates cloudflare-tunnel-token itself (UpdateSecret) on every rotation, so it is the one allowed caller there.
 # Policies all live in the parent compartment (bootstrap), so its _Audit log is read for the policy events. One
 # connector reads the three _Audit logs, and its filter is one list of event names that fits each of them.
+#
+# The same connector mails failed rotation steps, from the rotation function's invoke log: the free allowance is two
+# connectors, and both are used. The function answers HTTP 200 even when a step fails (Vault reads the outcome from the
+# body), so its error metric stays silent. It logs this message instead (FailedMessage in functions/internal/rotation).
+# Vault retries a failed step, so one bad rotation can send several mails.
 locals {
   change_event_names = ["UpdateFunction", "UpdateApplication", "CreatePolicy", "UpdatePolicy", "DeletePolicy"]
 
@@ -84,16 +89,19 @@ locals {
     parent   = local.parent_compartment_id
   }
 
+  rotation_failed_message = "tunnel rotation step unsuccessful"
+
   change_filter = join(" or ", concat(
     [for name in local.change_event_names : "data.eventName='${name}'"],
     ["(data.eventName='UpdateSecret' and data.identity.principalId!='${oci_functions_function.rotate.id}')"],
+    ["logContent='*${local.rotation_failed_message}*'"],
   ))
 }
 
 resource "oci_sch_service_connector" "changes" {
   compartment_id = local.tunnel_compartment_id
   display_name   = "tunnel-change-alert"
-  description    = "Audit events of function, application, secret and policy changes in tunnel, tunnel-delivery and the parent compartment, sent to the alert topic."
+  description    = "Audit events of function, application, secret and policy changes in tunnel, tunnel-delivery and the parent compartment, and failed rotation steps, sent to the alert topic."
   freeform_tags  = local.tags
 
   source {
@@ -106,6 +114,12 @@ resource "oci_sch_service_connector" "changes" {
         compartment_id = log_sources.value
         log_group_id   = "_Audit"
       }
+    }
+
+    log_sources {
+      compartment_id = local.tunnel_compartment_id
+      log_group_id   = oci_logging_log_group.functions.id
+      log_id         = oci_logging_log.invoke["rotate"].id
     }
   }
 
@@ -120,4 +134,49 @@ resource "oci_sch_service_connector" "changes" {
     compartment_id             = local.tunnel_compartment_id
     enable_formatted_messaging = true
   }
+}
+
+# Overdue rotations. A log filter only sees a rotation that ran, not one that never started or a function that crashed,
+# so these alarms watch the token's age instead. The delivery function publishes it whenever the tunnel-token-watcher
+# CronJob asks for /version, every 15 minutes (functions/internal/ocimetrics). Custom metrics and alarms are free at
+# this volume.
+locals {
+  token_age_namespace = "tunnel_token"
+  token_age_metric    = "TunnelTokenAgeHours"
+
+  # The rotation interval (P7D) plus one day for Vault's scheduling and retries.
+  token_max_age_hours = 8 * 24
+}
+
+resource "oci_monitoring_alarm" "rotation_overdue" {
+  compartment_id        = local.tunnel_compartment_id
+  metric_compartment_id = local.tunnel_compartment_id
+  display_name          = "tunnel-rotation-overdue"
+  namespace             = local.token_age_namespace
+  query                 = "${local.token_age_metric}[1h].max() > ${local.token_max_age_hours}"
+  severity              = "CRITICAL"
+  body                  = "The tunnel token is over ${local.token_max_age_hours} hours old, so its 7-day rotation failed or never ran. Check the tunnel-rotate invoke log, then run infra tunnel-rotate."
+  destinations          = [oci_ons_notification_topic.secret_reads.id]
+  is_enabled            = true
+
+  repeat_notification_duration = "PT24H"
+  freeform_tags                = local.tags
+}
+
+# Without data the alarm above can never fire. Absence is only detected for a metric that has reported before, and for
+# at most 3 days (the longest OCI allows), after which this alarm goes quiet again.
+resource "oci_monitoring_alarm" "rotation_unmonitored" {
+  compartment_id        = local.tunnel_compartment_id
+  metric_compartment_id = local.tunnel_compartment_id
+  display_name          = "tunnel-rotation-unmonitored"
+  namespace             = local.token_age_namespace
+  query                 = "${local.token_age_metric}[1h].groupBy(secretName).absent(3d)"
+  severity              = "WARNING"
+  body                  = "No tunnel token age has been reported for hours, so an overdue rotation would go unnoticed. Check the tunnel-token-watcher CronJob and the tunnel-delivery invoke log."
+  destinations          = [oci_ons_notification_topic.secret_reads.id]
+  is_enabled            = true
+  pending_duration      = "PT1H"
+
+  repeat_notification_duration = "PT24H"
+  freeform_tags                = local.tags
 }

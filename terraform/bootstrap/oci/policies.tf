@@ -51,6 +51,8 @@ locals {
     # The secret read alert: a service connector from the tunnel compartment's audit log to a Notifications topic
     # and its email subscription, all in tunnel. Creating a subscription needs `use` on the topic, which manage includes.
     [for p in ["serviceconnectors", "ons-topics"] : { permission = "manage ${p}", scope = "compartment ${local.tunnel_compartment}" }],
+    # The overdue rotation alarms, in tunnel. Creating an alarm needs `read metrics` on the metric it queries.
+    [for p in ["manage alarms", "read metrics"] : { permission = p, scope = "compartment ${local.tunnel_compartment}" }],
     # Creating a connector with an _Audit source needs read access to the audit events it reads (404 otherwise).
     # The change alert also reads tunnel-delivery's and the parent's audit log, where every policy lives (it covers the
     # parent's whole subtree, read-only).
@@ -104,6 +106,8 @@ locals {
     "Allow dynamic-group ${local.tunnel_dynamic_groups.rotate_fn} to inspect secrets in compartment ${local.tunnel_compartment}",
     "Allow dynamic-group ${local.tunnel_dynamic_groups.rotate_fn} to use secrets in compartment ${local.tunnel_compartment} where ${local.tunnel_secret_tunnel}",
     "Allow dynamic-group ${local.tunnel_dynamic_groups.delivery_fn} to read secret-bundles in compartment ${local.tunnel_compartment} where ${local.tunnel_secret_tunnel}",
+    # Publishes the tunnel token's age for the overdue rotation alarm. `use metrics` is the lowest verb that can post.
+    "Allow dynamic-group ${local.tunnel_dynamic_groups.delivery_fn} to use metrics in compartment ${local.tunnel_compartment} where target.metrics.namespace = 'tunnel_token'",
     "Allow dynamic-group ${local.tunnel_dynamic_groups.secret} to use functions-family in compartment ${local.tunnel_compartment}",
     "Allow dynamic-group ${local.tunnel_dynamic_groups.gateway} to use functions-family in compartment ${local.tunnel_delivery_compartment}",
   ]

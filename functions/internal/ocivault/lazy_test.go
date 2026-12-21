@@ -54,7 +54,7 @@ func TestConnectErrorIsTheRequestsErrorAndIsRetried(t *testing.T) {
 		t.Fatalf("rotation response = %+v, want 500 with a short message", resp)
 	}
 
-	h := delivery.New(store, log)
+	h := delivery.New(store, nil, log)
 	req := httptest.NewRequest(http.MethodGet, "/version", nil)
 	req.Header.Set("Authorization", "Bearer "+jwt(delivery.SubjectWatcher))
 	rec := httptest.NewRecorder()

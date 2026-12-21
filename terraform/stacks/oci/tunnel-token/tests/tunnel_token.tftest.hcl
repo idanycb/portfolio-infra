@@ -306,9 +306,9 @@ run "functions_are_small_arm_functions_in_the_functions_subnet" {
       oci_functions_function.token.image == "us-chicago-1.ocir.io/ns/tunnel-token:20260101-000000" &&
       oci_functions_function.token.image_digest == "sha256:2222222222222222222222222222222222222222222222222222222222222222" &&
       oci_functions_function.token.memory_in_mbs == "256" &&
-      oci_functions_function.token.config == tomap({ VAULT_ID = "ocid1.vault.oc1..mock" })
+      oci_functions_function.token.config == tomap({ VAULT_ID = "ocid1.vault.oc1..mock", METRIC_COMPARTMENT_ID = "ocid1.compartment.oc1..tunnel" })
     )
-    error_message = "tunnel-token needs its image, a small memory size and VAULT_ID."
+    error_message = "tunnel-token needs its image, a small memory size, VAULT_ID and METRIC_COMPARTMENT_ID."
   }
 }
 
@@ -378,12 +378,13 @@ run "changes_to_the_functions_secrets_and_policies_email_the_operator" {
         "ocid1.compartment.oc1..tunnel/_Audit",
         "ocid1.compartment.oc1..delivery/_Audit",
         "ocid1.compartment.oc1..portfolio/_Audit",
+        "ocid1.compartment.oc1..tunnel/${oci_logging_log_group.functions.id}",
       ]) &&
       oci_sch_service_connector.changes.target[0].kind == "notifications" &&
       oci_sch_service_connector.changes.target[0].topic_id == oci_ons_notification_topic.secret_reads.id &&
       oci_sch_service_connector.changes.compartment_id == "ocid1.compartment.oc1..tunnel"
     )
-    error_message = "The change connector lives in tunnel, reads the _Audit logs of tunnel, tunnel-delivery and the parent compartment, and publishes to the alert topic."
+    error_message = "The change connector lives in tunnel, reads the _Audit logs of tunnel, tunnel-delivery and the parent compartment and the functions log group, and publishes to the alert topic."
   }
 
   assert {
@@ -397,6 +398,45 @@ run "changes_to_the_functions_secrets_and_policies_email_the_operator" {
   assert {
     condition     = strcontains(oci_sch_service_connector.changes.tasks[0].condition, "(data.eventName='UpdateSecret' and data.identity.principalId!='ocid1.fnfunc.oc1..rotate')")
     error_message = "UpdateSecret must exclude the rotation function, which writes each new tunnel token."
+  }
+}
+
+run "failed_rotation_steps_email_the_operator" {
+  command = apply
+
+  assert {
+    condition     = contains([for l in oci_sch_service_connector.changes.source[0].log_sources : l.log_id], oci_logging_log.invoke["rotate"].id)
+    error_message = "The change connector must read the rotation function's invoke log."
+  }
+
+  assert {
+    condition     = endswith(oci_sch_service_connector.changes.tasks[0].condition, " or logContent='*tunnel rotation step unsuccessful*'")
+    error_message = "The filter must match the message the rotation function logs for a failed step (FailedMessage in functions/internal/rotation)."
+  }
+}
+
+run "overdue_rotations_email_the_operator" {
+  command = apply
+
+  assert {
+    condition     = oci_monitoring_alarm.rotation_overdue.query == "TunnelTokenAgeHours[1h].max() > 192"
+    error_message = "The overdue alarm must fire when the token is older than 8 days (the 7-day interval plus a day)."
+  }
+
+  assert {
+    condition     = oci_monitoring_alarm.rotation_unmonitored.query == "TunnelTokenAgeHours[1h].groupBy(secretName).absent(3d)"
+    error_message = "A second alarm must fire when the token's age stops being reported."
+  }
+
+  assert {
+    condition = alltrue([
+      for a in [oci_monitoring_alarm.rotation_overdue, oci_monitoring_alarm.rotation_unmonitored] :
+      a.is_enabled && a.namespace == "tunnel_token" &&
+      a.compartment_id == "ocid1.compartment.oc1..tunnel" &&
+      a.metric_compartment_id == oci_functions_function.token.config["METRIC_COMPARTMENT_ID"] &&
+      toset(a.destinations) == toset([oci_ons_notification_topic.secret_reads.id])
+    ])
+    error_message = "Both alarms must read the compartment the delivery function publishes to and mail the alert topic."
   }
 }
 

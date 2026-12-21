@@ -133,7 +133,15 @@ func (s *Service) Invoke(ctx context.Context, body []byte) Response {
 	return s.finish(req, h(ctx, req))
 }
 
+// FailedMessage is logged for every step that does not answer 200. The tunnel-token stack's alert
+// matches this exact text (alerts.tf), so change both together.
+const FailedMessage = "tunnel rotation step unsuccessful"
+
 func (s *Service) finish(req Request, r Response) Response {
+	if r.ResponseCode != 200 {
+		s.Log.Error(FailedMessage, "step", string(req.Step), "responseCode", r.ResponseCode, "message", r.ReturnMessage)
+		return r
+	}
 	s.Log.Info("rotation step", "step", string(req.Step), "responseCode", r.ResponseCode, "message", r.ReturnMessage)
 	return r
 }

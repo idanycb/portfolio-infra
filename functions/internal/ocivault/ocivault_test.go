@@ -79,6 +79,16 @@ func TestVersionReadsByNameAndStage(t *testing.T) {
 	}
 }
 
+func TestVersionCarriesItsCreationTime(t *testing.T) {
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	resp := bundle(4, "the token")
+	resp.TimeCreated = &common.SDKTime{Time: created}
+	v, err := New(&fakeSecrets{resp: resp}, &fakeVaults{}, "v", "c").Version(context.Background(), "x", secret.Current)
+	if err != nil || !v.Created.Equal(created) {
+		t.Fatalf("%v %v", v.Created, err)
+	}
+}
+
 func TestVersionErrors(t *testing.T) {
 	ctx := context.Background()
 	s := New(&fakeSecrets{err: svcErr{status: 404, code: "NotAuthorizedOrNotFound"}}, &fakeVaults{}, "v", "c")
