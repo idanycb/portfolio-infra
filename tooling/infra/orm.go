@@ -26,6 +26,9 @@ type ormStack struct {
 }
 
 func openORM(o opts, s Stack) (*ormStack, error) {
+	if inCI() {
+		return nil, ciRefusal(s)
+	}
 	oci, err := o.authFor(s)
 	if err != nil {
 		return nil, err

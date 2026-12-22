@@ -125,6 +125,9 @@ func cmdBootstrap(o opts) error {
 	if !s.InORM() {
 		return errors.New("bootstrap only works for Resource Manager stacks")
 	}
+	if inCI() {
+		return ciRefusal(s)
+	}
 	o.args = []string{"bootstrap"}
 	for _, step := range []func(opts) error{cmdValidate, cmdPlan, cmdApply} {
 		if err := step(o); err != nil {
