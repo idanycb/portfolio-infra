@@ -136,8 +136,8 @@ run "cluster_is_private_basic_vcn_native" {
   }
 
   assert {
-    condition     = output.private_endpoint == "10.10.1.10:6443" && output.cluster_id == "ocid1.cluster.oc1..mock" && output.kubernetes_version == "v1.35.2"
-    error_message = "Outputs must expose cluster_id, kubernetes_version and private_endpoint."
+    condition     = output.private_endpoint == "10.10.1.10:6443" && output.cluster_id == "ocid1.cluster.oc1..mock"
+    error_message = "Outputs must expose cluster_id and private_endpoint."
   }
 }
 

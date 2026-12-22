@@ -25,6 +25,7 @@ type simCluster struct {
 	Fault                    string
 	Starts                   int // START calls
 	AgentsDue, AppsDue       int // how often the DaemonSet and echo are still seen unhealthy after a node is back
+	DNSDue                   int // how often CoreDNS is still seen scaled down to the one copy on the other node
 }
 
 type simNode struct {
@@ -180,8 +181,19 @@ func TestFakeNodes(t *testing.T) {
 				s.AppsDue--
 				apps--
 			}
+			dns := 2
+			if s.DNSDue > 0 {
+				s.DNSDue--
+				dns--
+			}
+			for _, n := range s.Nodes {
+				if n.Cordoned {
+					dns = 1
+				}
+			}
 			s.save()
 			items := []m{
+				{"kind": "Deployment", "metadata": m{"namespace": "kube-system", "name": "coredns"}, "spec": m{"replicas": dns}, "status": m{"readyReplicas": dns}},
 				{"kind": "DaemonSet", "metadata": m{"namespace": "kube-system", "name": "calico-node"}, "status": m{"desiredNumberScheduled": 2, "numberReady": ready}},
 				{"kind": "Deployment", "metadata": m{"namespace": "echo", "name": "echo"}, "spec": m{"replicas": 2}, "status": m{"readyReplicas": apps}},
 				{"kind": "Deployment", "metadata": m{"namespace": "argocd", "name": "server"}, "spec": m{"replicas": 1}, "status": m{"readyReplicas": 1}},
@@ -194,6 +206,9 @@ func TestFakeNodes(t *testing.T) {
 			n := s.node(args[1])
 			if s.AppsDue > 0 {
 				log("VIOLATION: %s drained before the apps recovered from the last node", n.IP)
+			}
+			if s.DNSDue > 0 {
+				log("VIOLATION: %s drained with the cluster's only DNS copy on it", n.IP)
 			}
 			n.Cordoned = true
 			if s.Fault != "drain" {
@@ -209,7 +224,7 @@ func TestFakeNodes(t *testing.T) {
 				log("VIOLATION: %s takes pods before its network agents run", n.IP)
 			}
 			if n.Drained {
-				s.AppsDue = 3
+				s.AppsDue, s.DNSDue = 3, 6
 			}
 			n.Cordoned, n.Drained = false, false
 			s.save()
@@ -565,6 +580,18 @@ func TestNodesUpdateNeverDeletesTheVolumeInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEvents(t, calls, rollA[:3]...)
+}
+
+func TestNodesUpdateReplacesANodeSomeoneCordoned(t *testing.T) {
+	s := newSim("v1.37.1", "ocid1.image.old")
+	s.PoolImage, s.Nodes[1].Image = "ocid1.image.new", "ocid1.image.new"
+	s.Nodes[0].Cordoned = true
+	calls := simRepo(t, s)
+	if err := dispatch([]string{"nodes-update", "-y"}); err != nil {
+		t.Fatal(err)
+	}
+	wantEvents(t, calls, append([]string{"uncordon 10.0.1.10"}, rollA...)...)
+	wantUpgraded(t)
 }
 
 func TestNodesUpdateKeepsStartingANodeThatFindsNoCapacity(t *testing.T) {

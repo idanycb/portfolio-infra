@@ -66,11 +66,17 @@ func cmdNodesUpdate(o opts) error {
 		return err
 	}
 	// Broken before the update started, so not a reason to stop it. With a node down everything counts.
-	known := map[string]bool{}
+	base := baseline{ignore: map[string]bool{}, replicas: map[string]int{}}
+	for _, w := range loads {
+		if w.Kind != "DaemonSet" {
+			base.replicas[w.Name] = w.Want
+		}
+	}
+	base.replicas[coreDNS] = 2 // whatever a cordoned node has left of it now
 	if !slices.ContainsFunc(s.Nodes, nodeView.interrupted) {
 		for _, w := range loads {
 			if !w.healthy() {
-				known[w.Name] = true
+				base.ignore[w.Name] = true
 				warnf("%s is already unhealthy (%d of %d ready), so its health is not checked between nodes.", w.Name, w.Ready, w.Want)
 			}
 		}
@@ -97,7 +103,7 @@ func cmdNodesUpdate(o opts) error {
 		if time.Since(started) > lastNodeStart {
 			return fmt.Errorf("stopped before %s: the Bastion session would end during its replacement. Rerun to continue", n.Name)
 		}
-		if err := e.replaceNode(n, s, known); err != nil {
+		if err := e.replaceNode(n, s, base); err != nil {
 			return err
 		}
 	}
@@ -238,14 +244,20 @@ type ociInstance struct {
 }
 
 // replaceNode swaps one node's boot volume. Until OCI accepts the swap, any failure puts the node back into service.
-func (e *nodeEnv) replaceNode(n nodeView, s snapshot, known map[string]bool) (err error) {
+func (e *nodeEnv) replaceNode(n nodeView, s snapshot, base baseline) (err error) {
 	logf("%s: starting", n.Name)
 	e.keepSession()
 	if err := e.othersCarry(n); err != nil {
 		return fmt.Errorf("not draining %s: %w", n.Name, err)
 	}
+	if n.Cordoned && n.Ready { // someone cordoned it: back into service first, so CoreDNS gets its second replica
+		if err := uncordon(n.KubeName); err != nil {
+			return err
+		}
+		n.Cordoned = false
+	}
 	if !n.interrupted() {
-		if err := waitWorkloads(known, false); err != nil {
+		if err := waitWorkloads(base, false); err != nil {
 			return fmt.Errorf("not draining %s: %w", n.Name, err)
 		}
 	}
@@ -289,11 +301,11 @@ func (e *nodeEnv) replaceNode(n nodeView, s snapshot, known map[string]bool) (er
 	swapped = true
 	okf("%s: OCI is replacing the boot volume (updated metadata: %s)", n.Name, strings.Join(w.changed, ", "))
 
-	if err := e.waitNode(n, s, known); err != nil {
+	if err := e.waitNode(n, s, base); err != nil {
 		return fmt.Errorf("%w\nThe other nodes still serve. Rerun `infra nodes-update` to try this node again.%s", err, e.keptVolume(n, oldVolume))
 	}
 	// Before pods may land on the node, its network and policy agents have to run.
-	if err := waitWorkloads(known, true); err != nil {
+	if err := waitWorkloads(base, true); err != nil {
 		return fmt.Errorf("%s is Ready but stays out of service: %w%s", n.Name, err, e.keptVolume(n, oldVolume))
 	}
 	if err := uncordon(n.KubeName); err != nil {
@@ -302,7 +314,7 @@ func (e *nodeEnv) replaceNode(n nodeView, s snapshot, known map[string]bool) (er
 	if err := removeJoinTokens(); err != nil {
 		warnf("Could not delete the join token of %s, which expires within the hour: %v", n.Name, err)
 	}
-	if err := waitWorkloads(known, false); err != nil {
+	if err := waitWorkloads(base, false); err != nil {
 		return fmt.Errorf("%s is back, but %w%s", n.Name, err, e.keptVolume(n, oldVolume))
 	}
 	e.dropVolume(n, oldVolume)
@@ -434,7 +446,7 @@ func (e *nodeEnv) swapBootVolume(instance string, s snapshot, w swap) error {
 }
 
 // waitNode returns once the node has rebooted into the target image and is Ready on the wanted version.
-func (e *nodeEnv) waitNode(n nodeView, s snapshot, known map[string]bool) error {
+func (e *nodeEnv) waitNode(n nodeView, s snapshot, base baseline) error {
 	logf("%s: waiting for it to boot and rejoin (up to %s)", n.Name, nodeWait)
 	var stopped time.Time
 	last, lastProblem := "", ""
@@ -490,7 +502,7 @@ func (e *nodeEnv) waitNode(n nodeView, s snapshot, known map[string]bool) error 
 		}
 		if image != s.Target.ID || k.Kubelet != s.Want {
 			// Healthy, just not updated: it can serve again.
-			err := waitWorkloads(known, true)
+			err := waitWorkloads(base, true)
 			if err == nil {
 				err = uncordon(n.KubeName)
 			}
@@ -620,6 +632,16 @@ type workload struct {
 
 func (w workload) healthy() bool { return w.Ready >= w.Want }
 
+// OKE's autoscaler cuts CoreDNS to one replica while a node is cordoned. That one is "1 of 1 ready", and draining its
+// node takes the cluster's DNS down. A PodDisruptionBudget is no answer: with one replica left it blocks the drain.
+const coreDNS = "Deployment kube-system/coredns"
+
+// baseline is what ran before the update.
+type baseline struct {
+	ignore   map[string]bool // already unhealthy
+	replicas map[string]int
+}
+
 func workloads() ([]workload, error) {
 	raw, err := kube("get", "deployments,statefulsets,daemonsets", "-A", "-o", "json", "--request-timeout=30s")
 	if err != nil {
@@ -662,13 +684,15 @@ func singleReplicas(loads []workload) (out []string) {
 	return out
 }
 
-// waitWorkloads waits until everything that was healthy before the update is again, or only the DaemonSets.
-func waitWorkloads(known map[string]bool, daemonSetsOnly bool) error {
+// waitWorkloads waits until everything that was healthy before the update is again, with as many replicas as then,
+// or only until the DaemonSets are.
+func waitWorkloads(base baseline, daemonSetsOnly bool) error {
 	for deadline := time.Now().Add(workloadWait); ; time.Sleep(nodesPoll) {
 		loads, err := workloads()
 		var bad []string
 		for _, w := range loads {
-			if !w.healthy() && !known[w.Name] && (!daemonSetsOnly || w.Kind == "DaemonSet") {
+			w.Want = max(w.Want, base.replicas[w.Name])
+			if !w.healthy() && !base.ignore[w.Name] && (!daemonSetsOnly || w.Kind == "DaemonSet") {
 				bad = append(bad, fmt.Sprintf("%s (%d of %d ready)", w.Name, w.Ready, w.Want))
 			}
 		}
