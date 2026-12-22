@@ -57,6 +57,7 @@ func init() {
 		{"nodes-update", "[-y]", "Roll the worker nodes onto the newest OKE node image, one at a time by boot volume replacement", cmdNodesUpdate},
 		{"smoke", "", "Milestone 1 checks against the live cluster, tunnel and exposure test (asks for a per-run Cloudflare API token; needs a cluster-bootstrap that bound the identity)", cmdSmoke},
 		{"k8s-validate", "", "Render kubernetes/ offline, then kubeconform, yamllint and policy checks (no cluster)", cmdK8sValidate},
+		{"cleanup", "[SECTION...] [--execute]", "One-time: find what applying from CI left behind, drift and resources outside Terraform; --execute removes the leftovers, asking first (sections: bucket github files git drift orphans)", cmdCleanup},
 	}
 }
 
@@ -114,12 +115,14 @@ func usage() {
 		"  -p PROFILE  OCI profile (default TERRAFORM; DEFAULT for Resource Manager stacks)\n"+
 		"  -r REGION   OCI region (default: the profile's region)\n"+
 		"  -y          approve without asking\n"+
-		"  --key FILE  private key file (github-app-rotate)\n")
+		"  --key FILE  private key file (github-app-rotate)\n"+
+		"  --execute   delete what cleanup found, asking first (cleanup)\n")
 }
 
 // opts holds the flags every command shares and its positional arguments.
 type opts struct {
 	cloud, profile, region string
+	execute                bool // cleanup
 	yes                    bool
 	key                    string // github-app-rotate
 	maintenance            bool   // set by maintenance-check, the only command that may open a stack in CI
@@ -136,6 +139,7 @@ func parseOpts(name string, args []string) (opts, error) {
 	fs.StringVar(&o.region, "r", "", "OCI region")
 	fs.BoolVar(&o.yes, "y", false, "approve without asking")
 	fs.StringVar(&o.key, "key", "", "private key file")
+	fs.BoolVar(&o.execute, "execute", false, "delete what cleanup found")
 	fs.Usage = usage
 	for {
 		if err := fs.Parse(args); err != nil {
