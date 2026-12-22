@@ -129,7 +129,11 @@ func newerNodeImage(o opts) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, current, newest, err := e.pool()
+	want, err := wantedK8s()
+	if err != nil {
+		return false, err
+	}
+	_, current, newest, err := e.pool(want)
 	return newest.ID != current.ID, err
 }
 

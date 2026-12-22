@@ -2,14 +2,13 @@ package main
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
+	imgPrev   = "Oracle-Linux-9.8-aarch64-2026.09.20-0-OKE-1.36.6-1900"
 	imgOld    = "Oracle-Linux-9.8-aarch64-2026.10.01-0-OKE-1.37.1-2000"
 	imgNew    = "Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.37.1-2322"
 	imgMinor  = "Oracle-Linux-9.9-aarch64-2026.12.05-0-OKE-1.37.1-2400"
@@ -94,70 +93,8 @@ func TestNewestImage(t *testing.T) {
 	}
 }
 
-func TestVerdict(t *testing.T) {
-	img := func(id string) nodeImage { return nodeImage{ID: id} }
-	node := func(id string) nodeView { return nodeView{Image: img(id)} }
-	for _, tc := range []struct {
-		name         string
-		cur, newest  string
-		nodes        []nodeView
-		want         verdict
-		wantTargetID string
-	}{
-		{"all on the newest", "n", "n", []nodeView{node("n"), node("n")}, upToDate, "n"},
-		{"pool and nodes on an older image", "o", "n", []nodeView{node("o"), node("o")}, updateAvailable, "n"},
-		{"a node lags the pool image", "n", "n", []nodeView{node("n"), node("o")}, lagging, "n"},
-		{"lagging wins over a newer image so the pool image resumes", "m", "n", []nodeView{node("m"), node("o")}, lagging, "m"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := snapshot{Current: img(tc.cur), Newest: img(tc.newest), Nodes: tc.nodes}
-			if s.verdict() != tc.want || s.target().ID != tc.wantTargetID {
-				t.Errorf("verdict %v target %s, want %v %s", s.verdict(), s.target().ID, tc.want, tc.wantTargetID)
-			}
-		})
-	}
-}
-
-// A fake oci for the node pool calls; every other call goes to the Bastion fake. $STATE holds pool.json,
-// options.json and one img-<instance> file per node. A node-pool update points every node at the new image.
-const fakeNodesOCI = `#!/bin/sh
-case "$*" in
-  *"ce node-pool list"*) echo "oci $*" >> "$CALLS"; echo '{"data":[{"id":"ocid1.nodepool.x","name":"portfolio-oke-a1"},{"id":"ocid1.nodepool.other","name":"other"}]}' ;;
-  *"ce node-pool get"*) echo "oci $*" >> "$CALLS"; cat "$STATE/pool.json" ;;
-  *"ce node-pool-options get"*) echo "oci $*" >> "$CALLS"; cat "$STATE/options.json" ;;
-  *"boot-volume-attachment list"*) echo "oci $*" >> "$CALLS"
-    inst=$(echo "$*" | sed 's/.*--instance-id \([^ ]*\).*/\1/')
-    echo "{\"data\":[{\"boot-volume-id\":\"bv-$inst\",\"lifecycle-state\":\"ATTACHED\"}]}" ;;
-  *"bv boot-volume get"*) echo "oci $*" >> "$CALLS"
-    bv=$(echo "$*" | sed 's/.*--boot-volume-id \([^ ]*\).*/\1/')
-    echo "{\"data\":{\"image-id\":\"$(cat "$STATE/img-${bv#bv-ocid1.instance.}")\"}}" ;;
-  *"ce node-pool update"*) echo "oci $*" >> "$CALLS"
-    new=$(echo "$*" | sed 's/.*"imageId":"\([^"]*\)".*/\1/')
-    for f in "$STATE"/img-*; do echo "$new" > "$f"; done
-    echo '{"opc-work-request-id":"ocid1.wr.x"}' ;;
-  *"ce work-request get"*) echo "oci $*" >> "$CALLS"; echo '{"data":{"status":"SUCCEEDED"}}' ;;
-  *) exec "$BASTION_OCI" "$@" ;;
-esac
-`
-
-const fakeNodesKubectl = `#!/bin/sh
-case "$*" in
-  *"get nodes"*) echo "kubectl $*" >> "$CALLS"; cat "$STATE/kube.json" ;;
-  *) exec "$REAL_KUBECTL" "$@" ;;
-esac
-`
-
-const fakeNodesTerraform = `#!/bin/sh
-echo "terraform $*" >> "$CALLS"
-if [ "$2" = output ]; then
-  case "$1" in
-    *oke) echo '{"cluster_id":{"value":"ocid1.cluster.x","sensitive":false},"private_endpoint":{"value":"10.0.0.7:6443","sensitive":false}}' ;;
-    *network) echo '{"bastion_id":{"value":"ocid1.bastion.x","sensitive":false},"compartment_ids":{"value":{"app":"ocid1.compartment.app","network":"ocid1.compartment.net"},"sensitive":false}}' ;;
-  esac
-fi
-`
-
 const optionsJSON = `{"data":{"sources":[
+ {"source-name":"` + imgPrev + `","image-id":"ocid1.image.prev"},
  {"source-name":"` + imgOld + `","image-id":"ocid1.image.old"},
  {"source-name":"` + imgNew + `","image-id":"ocid1.image.new"},
  {"source-name":"` + imgOL8 + `","image-id":"ocid1.image.ol8"},
@@ -165,101 +102,54 @@ const optionsJSON = `{"data":{"sources":[
  {"source-name":"` + imgX86 + `","image-id":"ocid1.image.x86"},
  {"source-name":"` + imgOtherK + `","image-id":"ocid1.image.k38"}]}}`
 
-func poolJSON(poolImage string) string {
-	node := func(id, ip string) string {
-		return `{"id":"ocid1.instance.` + id + `","name":"` + ip + `","private-ip":"` + ip + `","lifecycle-state":"ACTIVE","availability-domain":"AD-1"}`
-	}
-	return `{"data":{"id":"ocid1.nodepool.x","kubernetes-version":"v1.37.1","node-source-details":{"image-id":"` + poolImage + `","boot-volume-size-in-gbs":50},"nodes":[` +
-		node("a", "10.0.1.10") + "," + node("b", "10.0.1.11") + `]}}`
+// poolJSON is the node pool as the maintenance check reads it.
+func poolJSON(image string) string {
+	return `{"data":{"id":"ocid1.nodepool.x","kubernetes-version":"v1.37.1","node-source-details":{"image-id":"` + image + `","boot-volume-size-in-gbs":50}}}`
 }
 
-func kubeJSON(readyB string) string {
-	n := func(ip, ready string) string {
-		return `{"metadata":{"name":"` + ip + `"},"status":{"addresses":[{"type":"InternalIP","address":"` + ip + `"}],"conditions":[{"type":"Ready","status":"` + ready + `"}]}}`
-	}
-	return `{"items":[` + n("10.0.1.10", "True") + "," + n("10.0.1.11", readyB) + `]}`
-}
-
-// nodesRepo is bastionRepo with the node pool fakes. imgA and imgB are the image ids of the two nodes.
-func nodesRepo(t *testing.T, poolImage, imgA, imgB, readyB string) (calls string) {
+// writeOKEVersion gives the test repository the variable the wanted version is read from.
+func writeOKEVersion(t *testing.T, version string) {
 	t.Helper()
-	calls, state := bastionRepo(t)
-	bin := filepath.Dir(calls)
-	realKubectl, _ := exec.LookPath("kubectl")
-	t.Setenv("BASTION_OCI", filepath.Join(bin, "oci-bastion"))
-	t.Setenv("REAL_KUBECTL", realKubectl)
-	os.Rename(filepath.Join(bin, "oci"), filepath.Join(bin, "oci-bastion"))
-	for name, body := range map[string]string{"oci": fakeNodesOCI, "kubectl": fakeNodesKubectl, "terraform": fakeNodesTerraform} {
-		os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755)
-	}
-	for name, body := range map[string]string{"pool.json": poolJSON(poolImage), "options.json": optionsJSON, "kube.json": kubeJSON(readyB),
-		"img-a": imgA, "img-b": imgB} {
-		os.WriteFile(filepath.Join(state, name), []byte(body), 0o644)
-	}
-	setVar(t, &nodesPoll, time.Millisecond)
-	setVar(t, &nodesWait, 20*time.Second)
-	return calls
-}
-
-func updates(t *testing.T, calls string) []string {
-	t.Helper()
-	var out []string
-	for _, l := range strings.Split(readFile(t, calls), "\n") {
-		if strings.Contains(l, "ce node-pool update") {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
-func TestNodesUpdateRefusesWhileANodeIsNotReady(t *testing.T) {
-	calls := nodesRepo(t, "ocid1.image.old", "ocid1.image.old", "ocid1.image.old", "False")
-	err := dispatch([]string{"nodes-update", "-y"})
-	if err == nil || !strings.Contains(err.Error(), "10.0.1.11 is not Ready") {
-		t.Fatalf("got %v, want a refusal naming the node that is not Ready", err)
-	}
-	if n := updates(t, calls); len(n) != 0 {
-		t.Errorf("updated anyway: %v", n)
-	}
-}
-
-func TestNodesUpdateIsANoOpWhenUpToDate(t *testing.T) {
-	calls := nodesRepo(t, "ocid1.image.new", "ocid1.image.new", "ocid1.image.new", "True")
-	if err := dispatch([]string{"nodes-update", "-y"}); err != nil {
+	os.MkdirAll(filepath.Dir(okeVariables), 0o755)
+	if err := os.WriteFile(okeVariables, []byte("variable \"kubernetes_version\" {\n  default     = \""+version+"\"\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := updates(t, calls); len(n) != 0 {
-		t.Errorf("updated anyway: %v", n)
-	}
 }
 
-func TestNodesUpdateIssuesOneBootVolumeReplacingUpdateWithTheNewestImage(t *testing.T) {
-	calls := nodesRepo(t, "ocid1.image.old", "ocid1.image.old", "ocid1.image.old", "True")
-	if err := dispatch([]string{"nodes-update", "-y"}); err != nil {
-		t.Fatal(err)
+func TestWantedK8s(t *testing.T) {
+	repo(t)
+	if _, err := wantedK8s(); err == nil {
+		t.Error("no error without the oke stack's variables")
 	}
-	got := updates(t, calls)
-	if len(got) != 1 {
-		t.Fatalf("%d node-pool updates, want exactly 1:\n%s", len(got), readFile(t, calls))
-	}
-	for _, want := range []string{
-		"--node-pool-id ocid1.nodepool.x",
-		`"imageId":"ocid1.image.new"`, `"bootVolumeSizeInGBs":50`,
-		`"cycleModes":["BOOT_VOLUME_REPLACE"]`, `"maximumSurge":"0"`, `"maximumUnavailable":"1"`, `"isNodeCyclingEnabled":true`,
+	writeOKEVersion(t, "v1.37.1")
+	tfvars := filepath.Join(filepath.Dir(okeVariables), "terraform.tfvars.json")
+	for _, tc := range []struct{ tfvars, want string }{
+		{"", "v1.37.1"}, {`{}`, "v1.37.1"}, {`{"kubernetes_version":"v1.36.6"}`, "v1.36.6"}, {`{"kubernetes_version":"1.36"}`, ""}, {`{`, ""},
 	} {
-		if !strings.Contains(got[0], want) {
-			t.Errorf("update call lacks %s:\n%s", want, got[0])
+		if tc.tfvars != "" {
+			os.WriteFile(tfvars, []byte(tc.tfvars), 0o644)
+		}
+		if got, err := wantedK8s(); (err != nil) != (tc.want == "") || (err == nil && got != tc.want) {
+			t.Errorf("tfvars %q: got %q, %v, want %q", tc.tfvars, got, err, tc.want)
 		}
 	}
 }
 
-func TestNodesUpdateResumesWithThePoolImageWhenANodeLags(t *testing.T) {
-	calls := nodesRepo(t, "ocid1.image.new", "ocid1.image.new", "ocid1.image.old", "True")
-	if err := dispatch([]string{"nodes-update", "-y"}); err != nil {
-		t.Fatal(err)
-	}
-	got := updates(t, calls)
-	if len(got) != 1 || !strings.Contains(got[0], `"imageId":"ocid1.image.new"`) {
-		t.Errorf("want one update with the pool image, got %v", got)
+func TestCheckVersion(t *testing.T) {
+	offered := []string{"v1.36.7", "v1.37.0", "v1.37.1"}
+	for _, tc := range []struct{ have, want, refusal string }{
+		{"v1.37.1", "v1.37.1", ""},
+		{"v1.36.6", "v1.36.7", ""},
+		{"v1.36.6", "v1.37.1", ""},
+		{"v1.37.1", "v1.36.6", "can't downgrade"},
+		{"v1.37.10", "v1.37.9", "can't downgrade"},
+		{"v1.35.2", "v1.37.1", "a v1.36 release first"},
+		{"v1.36.6", "v1.37.2", "doesn't offer v1.37.2"},
+		{"v1.36.6", "latest", "not a Kubernetes version"},
+	} {
+		err := snapshot{Cluster: tc.have, Want: tc.want, Upgrades: offered}.checkVersion()
+		if (err == nil) != (tc.refusal == "") || (err != nil && !strings.Contains(err.Error(), tc.refusal)) {
+			t.Errorf("%s to %s: got %v, want %q", tc.have, tc.want, err, tc.refusal)
+		}
 	}
 }

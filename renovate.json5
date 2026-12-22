@@ -148,7 +148,7 @@
       matchDatasources: ["custom.oke"],
       separateMultipleMinor: true, // the control plane upgrades one minor at a time
       minimumReleaseAge: null, // the release notes page has no dates to age against
-      prBodyNotes: ["**Merging applies nothing.** From the laptop, run `infra plan oke`, `infra apply oke`, then `infra nodes-update`. The plan fails if the region doesn't offer this version yet. If several minors are open, merge and apply the lowest first."],
+      prBodyNotes: ["**Merging applies nothing.** From the laptop, run `infra nodes-update`. It upgrades the control plane, then the nodes one at a time, and changes nothing if the region doesn't offer this version yet. If several minors are open, merge and run it for the lowest first."],
     },
     {
       matchDatasources: ["custom.resource-manager"],

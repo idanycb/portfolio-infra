@@ -227,25 +227,37 @@ run "nodes_are_private_and_spread" {
   }
 }
 
-run "upgrades_keep_instances_one_node_at_a_time" {
-  command = apply
+# Runs on the state the earlier runs applied at v1.35.2.
+run "an_upgrade_moves_the_control_plane_and_leaves_the_node_pool" {
+  command = plan
+
+  variables {
+    kubernetes_version = "v1.36.4"
+  }
+
+  assert {
+    condition     = oci_containerengine_cluster.this.kubernetes_version == "v1.36.4"
+    error_message = "The control plane must follow kubernetes_version."
+  }
 
   assert {
     condition = (
-      oci_containerengine_node_pool.this.node_pool_cycling_details[0].is_node_cycling_enabled &&
-      oci_containerengine_node_pool.this.node_pool_cycling_details[0].maximum_surge == "0" &&
-      oci_containerengine_node_pool.this.node_pool_cycling_details[0].maximum_unavailable == "1" &&
-      oci_containerengine_node_pool.this.node_pool_cycling_details[0].cycle_modes == tolist(["BOOT_VOLUME_REPLACE"])
+      oci_containerengine_node_pool.this.kubernetes_version == "v1.35.2" &&
+      oci_containerengine_node_pool.this.node_source_details[0].image_id == "ocid1.image.oc1..arm-new"
     )
-    error_message = "Node cycling must replace boot volumes in place, one node at a time, with no surge (no new A1 instance)."
+    error_message = "Terraform must not change the node pool's version or image: OKE refuses the version alone, and infra nodes-update owns both."
   }
+}
+
+run "never_forces_a_node_down" {
+  command = apply
 
   assert {
     condition = (
       !oci_containerengine_node_pool.this.node_eviction_node_pool_settings[0].is_force_action_after_grace_duration &&
       !oci_containerengine_node_pool.this.node_eviction_node_pool_settings[0].is_force_delete_after_grace_duration
     )
-    error_message = "A drain blocked by a PodDisruptionBudget must stall the cycle, never force the node down."
+    error_message = "A drain blocked by a PodDisruptionBudget must stall, never force the node down."
   }
 }
 

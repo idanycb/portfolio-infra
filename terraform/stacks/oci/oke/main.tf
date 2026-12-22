@@ -24,7 +24,7 @@ locals {
 
   availability_domains = sort(data.oci_identity_availability_domains.this.availability_domains[*].name)
 
-  # Read only when the node pool is created: image_id is ignored afterwards and `infra nodes-update` rolls new images.
+  # Read only when the node pool is created: afterwards `infra nodes-update` owns the pool's version and image.
   # Names look like Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.37.1-2322. Keys start with the build date so the
   # newest build sorts last; only Oracle Linux 9 (aarch64, no GPU) for the cluster's Kubernetes version qualifies.
   node_images = {
@@ -185,25 +185,19 @@ resource "oci_containerengine_node_pool" "this" {
     }
   }
 
-  # A drain blocked by a PodDisruptionBudget stalls the cycle instead of forcing the node down.
+  # A drain blocked by a PodDisruptionBudget stalls instead of forcing the node down.
   node_eviction_node_pool_settings {
     eviction_grace_duration              = "PT1H"
     is_force_action_after_grace_duration = false
     is_force_delete_after_grace_duration = false
   }
 
-  # Swap boot volumes in place: the A1 instance is kept, so an update never has to win back free capacity.
-  node_pool_cycling_details {
-    is_node_cycling_enabled = true
-    cycle_modes             = ["BOOT_VOLUME_REPLACE"]
-    maximum_surge           = "0"
-    maximum_unavailable     = "1"
-  }
-
   freeform_tags = local.tags
 
   lifecycle {
-    ignore_changes = [node_source_details[0].image_id]
+    # OKE refuses a new version without a new image, and changing either replaces no node. `infra nodes-update` sends
+    # both together and then swaps the nodes' boot volumes one at a time.
+    ignore_changes = [kubernetes_version, node_source_details[0].image_id]
 
     precondition {
       condition     = local.node_image_id != null

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -12,16 +14,9 @@ import (
 	"time"
 )
 
-// OKE worker OS updates: swap the node pool's image and let OKE replace each
-// node's boot volume in place, one node at a time (the A1 instances stay).
+// What the cluster and its worker nodes run, against what the oke stack asks for. nodesupdate.go acts on it.
 
 const nodePoolName = "portfolio-oke-a1"
-
-var (
-	nodesPoll = 20 * time.Second
-	// nodesWait stays under the Bastion session lifetime (3h), which carries this command's kubectl.
-	nodesWait = 2*time.Hour + 30*time.Minute
-)
 
 // nodeImage is an Oracle Linux 9 style OKE worker image, parsed from its name,
 // e.g. Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.37.1-2322.
@@ -81,84 +76,164 @@ func newestImage(sources []imageSource, current nodeImage, k8s string) nodeImage
 }
 
 type nodeView struct {
-	Name, State, Details string
-	Ready                bool
-	Image                nodeImage // ID always set, Name when OKE can still name it
+	ID, AD               string // the compute instance
+	Name, State, Details string // as OKE reports them
+	OKEVersion           string // the Kubernetes version OKE records for the node
+	KubeName             string // empty when Kubernetes doesn't know the node
+	Kubelet, BootID      string
+	Ready, Cordoned      bool
+	Image                nodeImage // of the attached boot volume; ID always set, Name when OCI can still name it
 }
+
+// interrupted reports a node an earlier update took out of service and never got back.
+func (n nodeView) interrupted() bool { return n.Cordoned && !n.Ready }
 
 // snapshot is everything the two commands decide on.
 type snapshot struct {
-	PoolID  string
-	BootGB  int       // the pool's boot volume size, resent so the update changes only the image
-	Current nodeImage // the pool's image
-	Newest  nodeImage
-	Nodes   []nodeView
+	Want         string // the Kubernetes version the oke stack asks for, like v1.37.1
+	Cluster      string // the control plane's
+	ClusterState string
+	Upgrades     []string // versions OKE lets the control plane go to from here
+	Pool         string   // the version new nodes get
+	PoolState    string
+	Cycling      bool      // OKE's own node cycling is on
+	BootGB       int       // the pool's boot volume size, resent so an update keeps it
+	Current      nodeImage // the pool's image
+	Target       nodeImage // the newest image for Want
+	Nodes        []nodeView
 }
 
-type verdict int
+func (s snapshot) outdated(n nodeView) bool {
+	return n.Image.ID != s.Target.ID || n.Kubelet != s.Want
+}
 
-const (
-	upToDate verdict = iota
-	updateAvailable
-	lagging // a node is not on the pool's image: an earlier cycle stopped
-)
+func (s snapshot) poolOutdated() bool { return s.Pool != s.Want || s.Current.ID != s.Target.ID }
 
-func (s snapshot) verdict() verdict {
+// queue is the nodes that need a new boot volume. A node that is already down goes first: until it is back,
+// touching the other one would be an outage.
+func (s snapshot) queue() (out []nodeView) {
 	for _, n := range s.Nodes {
-		if n.Image.ID != s.Current.ID {
-			return lagging
+		if n.interrupted() {
+			out = append(out, n)
 		}
 	}
-	if s.Newest.ID != s.Current.ID {
-		return updateAvailable
-	}
-	return upToDate
-}
-
-func (v verdict) String() string {
-	return [...]string{"up to date", "update available", "nodes lagging the pool image (an earlier update stopped)"}[v]
-}
-
-// target is the image an update issues: the pool's own when nodes lag (so OKE
-// resumes), else the newest.
-func (s snapshot) target() nodeImage {
-	if s.verdict() == lagging {
-		return s.Current
-	}
-	return s.Newest
-}
-
-// blockers lists why no update may start.
-func (s snapshot) blockers() []string {
-	var out []string
-	if len(s.Nodes) == 0 {
-		out = append(out, "the node pool has no nodes")
-	}
 	for _, n := range s.Nodes {
-		if n.State != "ACTIVE" {
-			out = append(out, fmt.Sprintf("%s is %s", n.Name, n.State))
-		} else if !n.Ready {
-			out = append(out, fmt.Sprintf("%s is not Ready in Kubernetes", n.Name))
+		if !n.interrupted() && s.outdated(n) {
+			out = append(out, n)
 		}
 	}
 	return out
 }
 
-func (s snapshot) converged(target nodeImage) bool {
-	return len(s.blockers()) == 0 && !slices.ContainsFunc(s.Nodes, func(n nodeView) bool { return n.Image.ID != target.ID })
+// steps is the work left, in order. Empty means up to date.
+func (s snapshot) steps() (out []string) {
+	if s.Cluster != s.Want {
+		out = append(out, fmt.Sprintf("Upgrade the control plane from %s to %s", s.Cluster, s.Want))
+	}
+	if s.poolOutdated() {
+		out = append(out, fmt.Sprintf("Point the node pool at %s", imageLabel(s.Target)))
+	}
+	for _, n := range s.queue() {
+		why := ""
+		if n.interrupted() {
+			why = " (an earlier update stopped here)"
+		}
+		out = append(out, fmt.Sprintf("Drain %s, replace its boot volume and wait until it is healthy%s", n.Name, why))
+	}
+	for _, n := range s.Nodes {
+		if n.Cordoned && n.Ready && !s.outdated(n) {
+			out = append(out, fmt.Sprintf("Put %s back into service (it is up to date but cordoned)", n.Name))
+		}
+	}
+	return out
+}
+
+func busy(state string) bool {
+	return slices.Contains([]string{"CREATING", "UPDATING", "DELETING"}, state)
+}
+
+// blockers lists why no update may start.
+func (s snapshot) blockers() (out []string) {
+	if busy(s.ClusterState) {
+		out = append(out, "the cluster is "+s.ClusterState)
+	}
+	if busy(s.PoolState) {
+		out = append(out, "the node pool is "+s.PoolState)
+	}
+	if len(s.Nodes) < 2 {
+		out = append(out, fmt.Sprintf("the node pool has %d node(s), so draining one would stop everything", len(s.Nodes)))
+	}
+	down := 0
+	for _, n := range s.Nodes {
+		switch {
+		case busy(n.State) || n.State == "FAILING":
+			out = append(out, fmt.Sprintf("%s is %s", n.Name, n.State))
+		case n.KubeName == "":
+			out = append(out, fmt.Sprintf("%s is not in Kubernetes", n.Name))
+		case n.interrupted():
+			down++
+		case !n.Ready:
+			out = append(out, fmt.Sprintf("%s is not Ready in Kubernetes", n.Name))
+		}
+	}
+	if down > 1 {
+		out = append(out, fmt.Sprintf("%d nodes are down", down))
+	}
+	return out
+}
+
+// checkVersion refuses a control plane move OKE would refuse, or that would leave the cluster behind the stack.
+func (s snapshot) checkVersion() error {
+	if s.Cluster == s.Want {
+		return nil
+	}
+	have, err1 := parseK8s(s.Cluster)
+	want, err2 := parseK8s(s.Want)
+	if err := errors.Join(err1, err2); err != nil {
+		return err
+	}
+	if slices.Compare(want[:], have[:]) < 0 {
+		return fmt.Errorf("the oke stack asks for %s but the cluster already runs %s, and OKE can't downgrade", s.Want, s.Cluster)
+	}
+	if want[0] != have[0] || want[1] > have[1]+1 {
+		return fmt.Errorf("%s to %s skips a minor version. Set kubernetes_version to a v%d.%d release first", s.Cluster, s.Want, have[0], have[1]+1)
+	}
+	if !slices.Contains(s.Upgrades, s.Want) {
+		return fmt.Errorf("OKE doesn't offer %s from %s (offered: %s)", s.Want, s.Cluster, or(strings.Join(s.Upgrades, ", "), "nothing"))
+	}
+	return nil
+}
+
+func parseK8s(v string) (out [3]int, err error) {
+	if n, _ := fmt.Sscanf(v, "v%d.%d.%d", &out[0], &out[1], &out[2]); n != 3 {
+		return out, fmt.Errorf("%q is not a Kubernetes version like v1.37.1", v)
+	}
+	return out, nil
 }
 
 func (s snapshot) print() {
+	fmt.Printf("Kubernetes        wanted %s, control plane %s, node pool %s\n", s.Want, s.Cluster, s.Pool)
 	fmt.Printf("Node pool image   %s\n", imageLabel(s.Current))
-	fmt.Printf("Newest eligible   %s\n", imageLabel(s.Newest))
+	fmt.Printf("Newest image      %s\n", imageLabel(s.Target))
 	for _, n := range s.Nodes {
 		ready := "Ready"
 		if !n.Ready {
 			ready = "NotReady"
 		}
-		fmt.Printf("  %-18s %-10s %-9s %s\n", n.Name, n.State, ready, imageLabel(n.Image))
+		if n.Cordoned {
+			ready += ",cordoned"
+		}
+		fmt.Printf("  %-18s %-10s %-18s %-9s %s\n", n.Name, n.State, ready, n.Kubelet, imageLabel(n.Image))
 	}
-	fmt.Printf("Verdict: %s\n", s.verdict())
+	steps := s.steps()
+	if len(steps) == 0 {
+		fmt.Println("Up to date.")
+		return
+	}
+	fmt.Println("To do:")
+	for i, step := range steps {
+		fmt.Printf("  %d. %s\n", i+1, step)
+	}
 }
 
 func imageLabel(i nodeImage) string {
@@ -168,58 +243,100 @@ func imageLabel(i nodeImage) string {
 	return i.Name
 }
 
-// kubeReady parses kubectl get nodes -o json into the Ready state of each node
-// by name and by InternalIP.
-func kubeReady(raw string) (map[string]bool, error) {
+type kubeNode struct {
+	Name, Kubelet, BootID string
+	Ready, Cordoned       bool
+	MaxPods               int
+}
+
+// parseKubeNodes reads kubectl get nodes -o json into nodes by name and by InternalIP.
+func parseKubeNodes(raw string) (map[string]kubeNode, error) {
 	var l struct {
 		Items []struct {
 			Metadata struct{ Name string }
+			Spec     struct{ Unschedulable bool }
 			Status   struct {
-				Addresses  []struct{ Type, Address string }
-				Conditions []struct{ Type, Status string }
+				Addresses   []struct{ Type, Address string }
+				Conditions  []struct{ Type, Status string }
+				Allocatable struct{ Pods string }
+				NodeInfo    struct{ KubeletVersion, BootID string }
 			}
 		}
 	}
 	if err := json.Unmarshal([]byte(raw), &l); err != nil {
 		return nil, fmt.Errorf("kubectl get nodes: unexpected output: %w", err)
 	}
-	ready := map[string]bool{}
+	nodes := map[string]kubeNode{}
 	for _, it := range l.Items {
-		r := false
+		n := kubeNode{Name: it.Metadata.Name, Kubelet: it.Status.NodeInfo.KubeletVersion, BootID: it.Status.NodeInfo.BootID, Cordoned: it.Spec.Unschedulable}
+		n.MaxPods, _ = strconv.Atoi(it.Status.Allocatable.Pods)
 		for _, c := range it.Status.Conditions {
 			if c.Type == "Ready" {
-				r = c.Status == "True"
+				n.Ready = c.Status == "True"
 			}
 		}
-		ready[it.Metadata.Name] = r
+		nodes[n.Name] = n
 		for _, a := range it.Status.Addresses {
 			if a.Type == "InternalIP" {
-				ready[a.Address] = r
+				nodes[a.Address] = n
 			}
 		}
 	}
-	return ready, nil
+	return nodes, nil
+}
+
+func kubeNodes() (map[string]kubeNode, error) {
+	raw, err := kube("get", "nodes", "-o", "json", "--request-timeout=30s")
+	if err != nil {
+		return nil, err
+	}
+	return parseKubeNodes(raw)
+}
+
+// wantedK8s is the Kubernetes version the oke stack asks for: the operator's local tfvars, else the default.
+func wantedK8s() (string, error) {
+	var vars struct {
+		Version string `json:"kubernetes_version"`
+	}
+	file := filepath.Join(filepath.Dir(okeVariables), "terraform.tfvars.json")
+	if b, err := os.ReadFile(file); err == nil {
+		if err := json.Unmarshal(b, &vars); err != nil {
+			return "", fmt.Errorf("%s: %w", file, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if vars.Version != "" {
+		_, err := parseK8s(vars.Version)
+		return vars.Version, err
+	}
+	v, err := okeVersion(okeVariables)
+	return "v" + strings.TrimPrefix(v, "v"), err
 }
 
 // nodeEnv is the OCI and cluster side of the commands.
 type nodeEnv struct {
-	oci         *OCI
-	app, poolID string
-	kubeNodes   func() (string, error)
-	names       map[string]string // image id -> name
-	sources     []imageSource
+	oci                    *OCI
+	app, clusterID, poolID string
+	names                  map[string]string // image id -> name
+	sources                []imageSource
 }
 
 type ociPool struct {
 	Data struct {
 		ID                string `json:"id"`
 		K8s               string `json:"kubernetes-version"`
+		State             string `json:"lifecycle-state"`
 		NodeSourceDetails struct {
 			ImageID string `json:"image-id"`
 			BootGB  int    `json:"boot-volume-size-in-gbs"`
 		} `json:"node-source-details"`
+		Cycling struct {
+			Enabled bool `json:"is-node-cycling-enabled"`
+		} `json:"node-pool-cycling-details"`
 		Nodes []struct {
 			ID      string `json:"id"`
+			K8s     string `json:"kubernetes-version"`
 			Name    string `json:"name"`
 			State   string `json:"lifecycle-state"`
 			Details string `json:"lifecycle-details"`
@@ -266,7 +383,7 @@ func findNodePool(o opts) (*nodeEnv, error) {
 	if err := oci.json(&pools, "ce", "node-pool", "list", "--compartment-id", comps["app"], "--cluster-id", clusterID, "--all"); err != nil {
 		return nil, err
 	}
-	e := &nodeEnv{oci: oci, app: comps["app"], names: map[string]string{}}
+	e := &nodeEnv{oci: oci, app: comps["app"], clusterID: clusterID, names: map[string]string{}}
 	for _, p := range pools.Data {
 		if p.Name == nodePoolName {
 			e.poolID = p.ID
@@ -287,7 +404,6 @@ func newNodeEnv(o opts) (*nodeEnv, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	e.kubeNodes = func() (string, error) { return kube("get", "nodes", "-o", "json") }
 	return e, closeCluster, nil
 }
 
@@ -344,8 +460,8 @@ func (e *nodeEnv) image(id string) nodeImage {
 	return img
 }
 
-// bootImageID follows instance -> boot volume -> image. Empty while a node has no boot volume (mid-replacement).
-func (e *nodeEnv) bootImageID(ad, instance string) (string, error) {
+// bootVolume is the volume a node boots from and the image it was made of. Both are empty while it is being replaced.
+func (e *nodeEnv) bootVolume(ad, instance string) (id, image string, err error) {
 	var att struct {
 		Data []struct {
 			Volume string `json:"boot-volume-id"`
@@ -354,7 +470,7 @@ func (e *nodeEnv) bootImageID(ad, instance string) (string, error) {
 	}
 	if err := e.oci.json(&att, "compute", "boot-volume-attachment", "list", "--compartment-id", e.app,
 		"--availability-domain", ad, "--instance-id", instance); err != nil {
-		return "", err
+		return "", "", err
 	}
 	for _, a := range att.Data {
 		if a.State != "ATTACHED" {
@@ -366,15 +482,15 @@ func (e *nodeEnv) bootImageID(ad, instance string) (string, error) {
 			}
 		}
 		if err := e.oci.json(&bv, "bv", "boot-volume", "get", "--boot-volume-id", a.Volume); err != nil {
-			return "", err
+			return "", "", err
 		}
-		return bv.Data.ImageID, nil
+		return a.Volume, bv.Data.ImageID, nil
 	}
-	return "", nil
+	return "", "", nil
 }
 
-// pool reads the node pool, its image and the newest image it could run.
-func (e *nodeEnv) pool() (pool ociPool, current, newest nodeImage, err error) {
+// pool reads the node pool, its image and the newest image for the Kubernetes version want.
+func (e *nodeEnv) pool(want string) (pool ociPool, current, newest nodeImage, err error) {
 	if err = e.oci.json(&pool, "ce", "node-pool", "get", "--node-pool-id", e.poolID); err != nil {
 		return
 	}
@@ -387,38 +503,57 @@ func (e *nodeEnv) pool() (pool ociPool, current, newest nodeImage, err error) {
 		err = fmt.Errorf("the node pool image %s is not an Oracle Linux aarch64 OKE image I can read", current.ID)
 		return
 	}
-	newest = newestImage(sources, current, pool.Data.K8s)
-	if "v"+newest.K8s != pool.Data.K8s {
-		// Not "up to date": the pool was upgraded and still boots an image of the old version.
-		err = fmt.Errorf("OKE lists no Oracle Linux %d aarch64 image for the pool's Kubernetes %s", current.Major, pool.Data.K8s)
+	newest = newestImage(sources, current, want)
+	if "v"+newest.K8s != want {
+		// Not "up to date": the pool would keep booting an image of another version.
+		err = fmt.Errorf("OKE lists no Oracle Linux %d aarch64 image for Kubernetes %s", current.Major, want)
 	}
 	return
 }
 
 func (e *nodeEnv) snapshot() (snapshot, error) {
-	pool, cur, newest, err := e.pool()
+	want, err := wantedK8s()
+	if err != nil {
+		return snapshot{}, err
+	}
+	var cluster struct {
+		Data struct {
+			K8s      string   `json:"kubernetes-version"`
+			State    string   `json:"lifecycle-state"`
+			Upgrades []string `json:"available-kubernetes-upgrades"`
+		}
+	}
+	if err := e.oci.json(&cluster, "ce", "cluster", "get", "--cluster-id", e.clusterID); err != nil {
+		return snapshot{}, err
+	}
+	pool, cur, target, err := e.pool(want)
 	if err != nil {
 		return snapshot{}, err
 	}
 	if pool.Data.NodeSourceDetails.BootGB == 0 {
 		return snapshot{}, fmt.Errorf("the node pool %s reports no boot volume size", e.poolID)
 	}
-	raw, err := e.kubeNodes()
+	kubeByName, err := kubeNodes()
 	if err != nil {
 		return snapshot{}, err
 	}
-	ready, err := kubeReady(raw)
-	if err != nil {
-		return snapshot{}, err
-	}
-	s := snapshot{PoolID: e.poolID, BootGB: pool.Data.NodeSourceDetails.BootGB, Current: cur, Newest: newest}
+	s := snapshot{Want: want, Cluster: cluster.Data.K8s, ClusterState: cluster.Data.State, Upgrades: cluster.Data.Upgrades,
+		Pool: pool.Data.K8s, PoolState: pool.Data.State, Cycling: pool.Data.Cycling.Enabled,
+		BootGB: pool.Data.NodeSourceDetails.BootGB, Current: cur, Target: target}
 	for _, n := range pool.Data.Nodes {
-		id, err := e.bootImageID(n.AD, n.ID)
+		if n.State == "DELETED" { // OKE lists a replaced node for a while
+			continue
+		}
+		_, image, err := e.bootVolume(n.AD, n.ID)
 		if err != nil {
 			return snapshot{}, err
 		}
-		s.Nodes = append(s.Nodes, nodeView{Name: n.Name, State: n.State, Details: n.Details,
-			Ready: ready[n.IP] || ready[n.Name], Image: e.image(id)})
+		k, ok := kubeByName[n.IP]
+		if !ok {
+			k = kubeByName[n.Name]
+		}
+		s.Nodes = append(s.Nodes, nodeView{ID: n.ID, AD: n.AD, Name: n.Name, State: n.State, Details: n.Details, OKEVersion: n.K8s,
+			KubeName: k.Name, Kubelet: k.Kubelet, BootID: k.BootID, Ready: k.Ready, Cordoned: k.Cordoned, Image: e.image(image)})
 	}
 	return s, nil
 }
@@ -438,115 +573,4 @@ func cmdNodes(o opts) error {
 	}
 	s.print()
 	return nil
-}
-
-const cyclingDetails = `{"isNodeCyclingEnabled":true,"cycleModes":["BOOT_VOLUME_REPLACE"],"maximumSurge":"0","maximumUnavailable":"1"}`
-
-func cmdNodesUpdate(o opts) error {
-	if err := noArgs(o); err != nil {
-		return err
-	}
-	e, closeCluster, err := newNodeEnv(o)
-	if err != nil {
-		return err
-	}
-	defer closeCluster()
-	s, err := e.snapshot()
-	if err != nil {
-		return err
-	}
-	s.print()
-	if b := s.blockers(); len(b) > 0 {
-		return fmt.Errorf("not updating while %s", strings.Join(b, ", "))
-	}
-	if s.verdict() == upToDate {
-		okf("Every node is on %s. Nothing to do.", s.Current.Name)
-		return nil
-	}
-	target := s.target()
-	if s.verdict() == lagging {
-		warnf("Resuming: reissuing the pool's current image %s so OKE finishes the nodes that lag.", target.Name)
-	}
-	fmt.Printf("Plan: %s -> %s, one node at a time, boot volume replacement (instances kept)\n", s.Current.Name, target.Name)
-	if err := confirm("update", fmt.Sprintf("Replace the boot volumes of %d nodes with %s?", len(s.Nodes), target.Name), o.yes); err != nil {
-		return err
-	}
-	out, err := e.oci.out("ce", "node-pool", "update", "--node-pool-id", e.poolID,
-		"--node-source-details", fmt.Sprintf(`{"sourceType":"IMAGE","imageId":%q,"bootVolumeSizeInGBs":%d}`, target.ID, s.BootGB),
-		"--node-pool-cycling-details", cyclingDetails, "--force")
-	if err != nil {
-		return err
-	}
-	var wr struct {
-		ID string `json:"opc-work-request-id"`
-	}
-	json.Unmarshal([]byte(out), &wr)
-	if wr.ID == "" {
-		warnf("OCI returned no work request id; following the nodes only.")
-	}
-	return e.follow(wr.ID, target)
-}
-
-// follow polls the nodes (and the work request) until all are ACTIVE, Ready and on target, printing each change.
-func (e *nodeEnv) follow(workRequest string, target nodeImage) error {
-	logf("Following the update (every %s). Ctrl-C leaves it running; rerun `infra nodes` to check.", nodesPoll)
-	deadline := time.Now().Add(nodesWait)
-	seen := map[string]string{}
-	failures := 0
-	for {
-		s, err := e.snapshot()
-		if err != nil {
-			if failures++; failures >= 5 {
-				return err
-			}
-			warnf("%v (retrying)", err)
-		} else {
-			failures = 0
-			for _, n := range s.Nodes {
-				line := fmt.Sprintf("%s %s ready=%v image=%s", n.Name, n.State, n.Ready, imageLabel(n.Image))
-				if seen[n.Name] != line {
-					seen[n.Name] = line
-					infof("%s", line)
-				}
-			}
-			if s.converged(target) {
-				okf("All %d nodes are ACTIVE, Ready and on %s.", len(s.Nodes), target.Name)
-				return nil
-			}
-		}
-		if workRequest != "" {
-			if err := e.checkWorkRequest(workRequest); err != nil {
-				return err
-			}
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the nodes are not on %s after %s. Check with `infra nodes`", target.Name, nodesWait)
-		}
-		time.Sleep(nodesPoll)
-	}
-}
-
-func (e *nodeEnv) checkWorkRequest(id string) error {
-	var wr struct {
-		Data struct {
-			Status string `json:"status"`
-		}
-	}
-	if err := e.oci.json(&wr, "ce", "work-request", "get", "--work-request-id", id); err != nil {
-		warnf("%v", err)
-		return nil
-	}
-	if wr.Data.Status != "FAILED" && wr.Data.Status != "CANCELED" {
-		return nil
-	}
-	var errs struct {
-		Data []struct{ Code, Message string }
-	}
-	msg := ""
-	if err := e.oci.json(&errs, "ce", "work-request-error", "list", "--compartment-id", e.app, "--work-request-id", id); err == nil {
-		for _, x := range errs.Data {
-			msg += fmt.Sprintf("\n  %s: %s", x.Code, x.Message)
-		}
-	}
-	return fmt.Errorf("work request %s is %s%s", id, wr.Data.Status, msg)
 }

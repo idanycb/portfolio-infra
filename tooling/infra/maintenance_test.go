@@ -53,6 +53,7 @@ func checkRepo(t *testing.T) (calls, state string) {
 		os.MkdirAll("terraform/stacks/oci/"+s, 0o755)
 		os.WriteFile("terraform/stacks/oci/"+s+"/versions.tf", []byte("terraform {\n  backend \"oci\" {}\n}\n"), 0o644)
 	}
+	writeOKEVersion(t, "v1.37.1")
 	bin := filepath.Dir(calls)
 	os.WriteFile(filepath.Join(bin, "terraform"), []byte(fakeCheckTerraform), 0o755)
 	os.WriteFile(filepath.Join(bin, "oci"), []byte(fakeCheckOCI), 0o755)
