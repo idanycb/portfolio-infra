@@ -1,0 +1,149 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommitTypeAll(chore)",
+  ],
+  semanticCommits: "enabled",
+  automerge: false,
+  schedule: ["* 0-5 * * 1"], // Mondays before 06:00 UTC
+  prHourlyLimit: 0, // the default of 2 would spread one week's PRs over several runs
+  minimumReleaseAge: "7 days",
+  osvVulnerabilityAlerts: true, // security PRs ignore the schedule and the release age
+  postUpdateOptions: ["gomodTidy", "gomodUpdateImportPaths"],
+  // Replaces the preset's list, which skips every tests/ and examples/ directory.
+  ignorePaths: ["legacy/**"],
+
+  argocd: { managerFilePatterns: ["/^kubernetes/apps/.+\\.yaml$/"] },
+  kubernetes: { managerFilePatterns: ["/^kubernetes/.+\\.yaml$/"] },
+  "github-actions": { managerFilePatterns: ["/^tooling/templates/.+\\.yml$/"] },
+
+  // The versions OKE offers, from Oracle's release notes: OKE lags upstream by months. Preview pages don't match.
+  customDatasources: {
+    oke: {
+      defaultRegistryUrlTemplate: "https://docs.oracle.com/en-us/iaas/releasenotes/services/conteng/index.htm",
+      format: "html",
+      transformTemplates: [
+        '{ "homepage": "https://docs.oracle.com/en-us/iaas/releasenotes/services/conteng/index.htm", "releases": [releases.version.$match(/-K8s-(\\d+)-(\\d+)-(\\d+)-support/i).{ "version": "v" & $join(groups, ".") }] }',
+      ],
+    },
+  },
+
+  customManagers: [
+    {
+      description: "OKE Kubernetes version",
+      customType: "regex",
+      managerFilePatterns: ["/^terraform/stacks/oci/oke/variables\\.tf$/"],
+      matchStrings: ['variable "kubernetes_version" \\{[^}]*?\\sdefault\\s*=\\s*"(?<currentValue>v[\\d.]+)"'],
+      depNameTemplate: "oke-kubernetes",
+      datasourceTemplate: "custom.oke",
+      versioningTemplate: "semver",
+    },
+    {
+      description: "Images the kubernetes manager can't see: the admission parameters and the smoke probe",
+      customType: "regex",
+      managerFilePatterns: ["/^kubernetes/platform/cloudflared/admission-params\\.yaml$/", "/^tooling/infra/smoke\\.go$/"],
+      matchStrings: ["(?<depName>docker\\.io/[a-z0-9._/-]+):(?<currentValue>[\\w.-]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"],
+      datasourceTemplate: "docker",
+      autoReplaceStringTemplate: "{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}",
+    },
+    {
+      // Tag only: the chart copies it into a label, where a digest is invalid.
+      description: "Alloy image tag",
+      customType: "regex",
+      managerFilePatterns: ["/^kubernetes/platform/alloy/values\\.yaml$/"],
+      matchStrings: ["image:\\n  tag: (?<currentValue>v[\\d.]+)"],
+      depNameTemplate: "docker.io/grafana/alloy",
+      datasourceTemplate: "docker",
+    },
+    {
+      description: "Calico manifest URL",
+      customType: "regex",
+      managerFilePatterns: ["/^kubernetes/platform/calico/kustomization\\.yaml$/"],
+      matchStrings: ["raw\\.githubusercontent\\.com/projectcalico/calico/(?<currentValue>v[\\d.]+)/"],
+      depNameTemplate: "projectcalico/calico",
+      datasourceTemplate: "github-releases",
+    },
+    {
+      description: "go install pins",
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/.+\\.yml$/"],
+      matchStrings: ["go install (?<depName>(?<packageName>\\S+?)(?:/cmd/[\\w-]+)?)@(?<currentValue>v[\\d.]+)"],
+      datasourceTemplate: "go",
+    },
+    {
+      description: "pipx pins",
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/.+\\.yml$/"],
+      matchStrings: ["pipx install (?<depName>[a-z0-9-]+)==(?<currentValue>[\\d.]+)"],
+      datasourceTemplate: "pypi",
+    },
+    {
+      description: "OCI CLI version",
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/.+\\.yml$/"],
+      matchStrings: ["OCI_CLI_VERSION: \"?(?<currentValue>[\\d.]+)"],
+      depNameTemplate: "oci-cli",
+      datasourceTemplate: "pypi",
+    },
+    {
+      description: "Terraform version",
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/.+\\.yml$/"],
+      matchStrings: ["TF_VERSION: \"?(?<currentValue>[\\d.]+)"],
+      depNameTemplate: "hashicorp/terraform",
+      datasourceTemplate: "github-releases",
+      extractVersionTemplate: "^v(?<version>.+)$",
+    },
+    {
+      description: "Wrangler version",
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/.+\\.yml$/"],
+      matchStrings: ["npx --yes (?<depName>wrangler)@(?<currentValue>[\\d.]+)"],
+      datasourceTemplate: "npm",
+    },
+  ],
+
+  packageRules: [
+    // One PR a week per area; the rules after these split some updates out.
+    {
+      matchFileNames: ["terraform/**", "functions/**"],
+      matchDatasources: ["!custom.oke"],
+      groupName: "infrastructure",
+      prBodyNotes: ["**Merging applies nothing.** From the laptop, run `infra plan <stack>` and `infra apply <stack>` for each changed stack. Changes under `functions/` need `infra functions-push` first."],
+    },
+    {
+      matchFileNames: ["kubernetes/**", "tooling/infra/smoke.go"],
+      groupName: "kubernetes",
+      prBodyNotes: ["**Merging deploys:** Argo CD syncs `kubernetes/` to the cluster right away."],
+    },
+    { matchFileNames: [".github/**", "tooling/templates/**", "go.mod"], groupName: "ci-cd" },
+    { matchUpdateTypes: ["major"], groupName: null },
+    {
+      matchDepNames: ["projectcalico/calico"],
+      matchUpdateTypes: ["minor"],
+      groupName: null,
+      prBodyNotes: ["Calico's minor follows the cluster's Kubernetes minor: check the tested versions in `kubernetes/platform/calico/kustomization.yaml` first."],
+    },
+    {
+      matchDatasources: ["custom.oke"],
+      separateMultipleMinor: true, // the control plane upgrades one minor at a time
+      minimumReleaseAge: null, // the release notes page has no dates to age against
+      prBodyNotes: ["**Merging applies nothing.** From the laptop, run `infra plan oke`, `infra apply oke`, then `infra nodes-update`. The plan fails if the region doesn't offer this version yet. If several minors are open, merge and apply the lowest first."],
+    },
+    // CI installs the Go version in the root go.mod, so keep it current.
+    { matchFileNames: ["go.mod"], matchDepTypes: ["golang"], rangeStrategy: "bump" },
+    {
+      matchManagers: ["terraform"],
+      matchDepTypes: ["required_provider", "required_version"],
+      matchUpdateTypes: ["major"],
+      prBodyNotes: ["Renovate drops the lower bound of a `>= x, < y` range here: put it back before merging."],
+    },
+    // Argo CD sources that follow this repo's main branch.
+    { matchManagers: ["argocd"], matchCurrentValue: "main", enabled: false },
+    // Pinning a digest changes no version, so there is nothing to wait for.
+    { matchUpdateTypes: ["pinDigest"], minimumReleaseAge: null },
+  ],
+}

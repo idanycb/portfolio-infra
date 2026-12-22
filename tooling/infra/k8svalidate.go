@@ -15,8 +15,25 @@ import (
 const (
 	k8sDir       = "kubernetes"
 	k8sCache     = ".cache/k8s-validate"
+	okeVariables = tfRoot + "/stacks/oci/oke/variables.tf"
 	datreeSchema = "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 )
+
+// The default sits above the variable's validation block, so the match can't run into another variable.
+var okeVersionDefault = regexp.MustCompile(`variable "kubernetes_version" \{[^}]*?\sdefault\s*=\s*"v(\d+\.\d+\.\d+)"`)
+
+// okeVersion reads the Kubernetes version the cluster runs (without the v) from the oke stack's variables.
+func okeVersion(file string) (string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("read the cluster's Kubernetes version: %w", err)
+	}
+	m := okeVersionDefault.FindSubmatch(b)
+	if m == nil {
+		return "", fmt.Errorf("no kubernetes_version default like \"v1.37.1\" in %s; set K8S_VERSION to validate against another version", file)
+	}
+	return string(m[1]), nil
+}
 
 // cmdK8sValidate renders everything Argo CD would render and checks it, with no cluster.
 func cmdK8sValidate(o opts) error {
@@ -26,7 +43,14 @@ func cmdK8sValidate(o opts) error {
 	if err := requireCmd("kustomize", "helm", "kubeconform", "yamllint"); err != nil {
 		return err
 	}
-	kubeVersion := or(os.Getenv("K8S_VERSION"), "1.35.0")
+	kubeVersion := os.Getenv("K8S_VERSION")
+	if kubeVersion == "" {
+		v, err := okeVersion(okeVariables)
+		if err != nil {
+			return err
+		}
+		kubeVersion = v
+	}
 	cache, err := filepath.Abs(k8sCache)
 	if err != nil {
 		return err
@@ -162,7 +186,7 @@ func cmdK8sValidate(o opts) error {
 	kcErr := kc.Run()
 	var result struct {
 		Resources []struct {
-			Filename, Kind, Name, Status, Msg string
+			Filename, Kind, Name, Version, Status, Msg string
 		}
 		Summary struct{ Valid, Invalid, Errors, Skipped int }
 	}
@@ -182,6 +206,10 @@ func cmdK8sValidate(o opts) error {
 	skipped := map[string]int{}
 	for _, r := range result.Resources {
 		if r.Status == "statusSkipped" {
+			// Only CRD groups must contain a dot. A skipped v1 or apps/v1 means there are no schemas for this version.
+			if group, _, _ := strings.Cut(r.Version, "/"); !strings.Contains(group, ".") {
+				return fmt.Errorf("kubeconform has no %s %s schema for Kubernetes %s, so core manifests would go unvalidated", r.Version, r.Kind, kubeVersion)
+			}
 			skipped[r.Kind]++
 		}
 	}

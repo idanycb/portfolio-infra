@@ -19,8 +19,9 @@ variable "tenancy_ocid" {
 }
 
 variable "kubernetes_version" {
-  description = "Kubernetes version of the control plane and the node pool, for example v1.35.2. OKE Basic never upgrades itself, so this is pinned and checked against what OKE currently offers."
+  description = "Kubernetes version of the control plane and the node pool. OKE Basic never upgrades itself, so this is pinned and checked against what OKE currently offers. Renovate and infra k8s-validate read the default."
   type        = string
+  default     = "v1.37.1"
 
   validation {
     condition     = can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+$", var.kubernetes_version))
