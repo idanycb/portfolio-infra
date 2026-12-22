@@ -121,6 +121,14 @@ func lockStack(s Stack) error {
 	return nil
 }
 
+// releaseLocks lets other commands use the stacks while this one stays up without touching them again.
+func releaseLocks() {
+	for path, f := range heldLocks {
+		f.Close()
+		delete(heldLocks, path)
+	}
+}
+
 func (l *localStack) tf(args ...string) *exec.Cmd {
 	cmd := cmdArgv(terraform(l.s, args...))
 	cmd.Env = l.env

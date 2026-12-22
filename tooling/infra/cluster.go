@@ -177,6 +177,7 @@ func cmdTunnel(o opts) error {
 		return err
 	}
 	defer t.close()
+	releaseLocks() // the outputs are read: other infra commands may run next to the tunnel
 	fmt.Fprintf(os.Stderr, "Tunnel up on 127.0.0.1:%d. In another terminal:\n", t.localPort)
 	fmt.Printf("export KUBECONFIG=%s\n", file)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

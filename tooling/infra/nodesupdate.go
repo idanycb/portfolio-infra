@@ -312,10 +312,7 @@ func (e *nodeEnv) prepareSwap(n nodeView, s snapshot, token joinToken) (w swap, 
 	if w.state != "RUNNING" && !(n.interrupted() && w.state == "STOPPED") {
 		return w, fmt.Errorf("its instance is %s", w.state)
 	}
-	w.metadata, w.changed, w.oldTokenID, err = nodeMetadata(inst.Data.Metadata, token, map[string]string{
-		n.Kubelet: s.Want, strings.TrimPrefix(n.Kubelet, "v"): strings.TrimPrefix(s.Want, "v"),
-		n.Image.Name: s.Target.Name, n.Image.ID: s.Target.ID,
-	})
+	w.metadata, w.changed, w.oldTokenID, err = nodeMetadata(inst.Data.Metadata, token, n.Image, s.Target)
 	return w, err
 }
 
@@ -558,18 +555,34 @@ func removeJoinTokens() error {
 	return err
 }
 
-// nodeMetadata is the instance metadata for the new boot volume: a fresh join token, and every value that is
-// exactly an old version or image replaced by the new one. The rest stays, because OCI replaces the whole map and
-// refuses changes to user_data and ssh_authorized_keys. It also returns the changed keys and the old token's id.
-func nodeMetadata(old map[string]any, token joinToken, replace map[string]string) (out map[string]any, changed []string, oldID string, err error) {
+// nodeMetadata is the instance metadata for the new boot volume: a fresh join token, and the new image and
+// Kubernetes version wherever OKE wrote the old ones. The node sets itself up from these values on its first boot,
+// and some hold the version inside a longer text (k8s_version=v1.37.1, oci-oke-node-all-1.37.1). The rest stays,
+// because OCI replaces the whole map and refuses changes to user_data and ssh_authorized_keys. It also returns the
+// changed keys and the old token's id.
+func nodeMetadata(old map[string]any, token joinToken, from, to nodeImage) (out map[string]any, changed []string, oldID string, err error) {
+	// Never part of a longer number: 1.36.6 is not in 1.36.60 or 11.36.6.
+	versions := regexp.MustCompile(`(^|[^0-9.])` + regexp.QuoteMeta(from.K8s) + `($|[^0-9.]|\.($|[^0-9]))`)
 	out = map[string]any{}
 	for k, v := range old {
 		out[k] = v
-		if s, ok := v.(string); ok && s != "" && k != "user_data" && k != "ssh_authorized_keys" {
-			if to, ok := replace[s]; ok && to != s {
-				out[k] = to
-				changed = append(changed, k)
+		s, ok := v.(string)
+		if !ok || k == "user_data" || k == "ssh_authorized_keys" || k == joinConfKey {
+			continue
+		}
+		switch {
+		case s != "" && s == from.Name:
+			s = to.Name
+		case s != "" && s == from.ID:
+			s = to.ID
+		case from.K8s != "":
+			for range 2 { // a match takes the character before the next one with it
+				s = versions.ReplaceAllString(s, "${1}"+to.K8s+"${2}")
 			}
+		}
+		if s != v {
+			out[k] = s
+			changed = append(changed, k)
 		}
 	}
 	conf, _ := old[joinConfKey].(string)

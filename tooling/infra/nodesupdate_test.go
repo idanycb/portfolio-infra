@@ -47,7 +47,8 @@ func newSim(version, image string) *simCluster {
 	for i, id := range []string{"a", "b"} {
 		s.Nodes = append(s.Nodes, &simNode{ID: "ocid1.instance." + id, IP: fmt.Sprintf("10.0.1.1%d", i), Image: image, Volume: "ocid1.bootvolume." + id + "0",
 			Kubelet: version, Instance: "RUNNING", Boots: 1, Ready: true,
-			Metadata: map[string]any{joinConfKey: joinConf(oldToken), "oke-k8version": version, "user_data": "c2FtZQ==", "ssh_authorized_keys": version, "oke-max-pods": "31"}})
+			Metadata: map[string]any{joinConfKey: joinConf(oldToken), "oke-k8version": version, "inventory_tmpl": "[all]\nk8s_version=" + version + " cni=1.4.0",
+				"oke-node-package-install-profile": "oci-oke-node-all-" + version[1:], "user_data": "c2FtZQ==", "ssh_authorized_keys": version, "oke-max-pods": "31"}})
 	}
 	return s
 }
@@ -432,8 +433,11 @@ func wantUpgraded(t *testing.T) {
 		if n.Kubelet != "v1.37.1" || n.Image != "ocid1.image.new" || !n.Ready || n.Cordoned || n.Instance != "RUNNING" {
 			t.Errorf("node %+v", n)
 		}
-		if n.Metadata["oke-k8version"] != "v1.37.1" || n.Metadata["oke-max-pods"] != "31" {
-			t.Errorf("metadata %v", n.Metadata)
+		for key, want := range map[string]string{"oke-k8version": "v1.37.1", "inventory_tmpl": "[all]\nk8s_version=v1.37.1 cni=1.4.0",
+			"oke-node-package-install-profile": "oci-oke-node-all-1.37.1", "oke-max-pods": "31"} {
+			if n.Metadata[key] != want {
+				t.Errorf("metadata %s is %v, want %s", key, n.Metadata[key], want)
+			}
 		}
 	}
 	if len(s.Tokens) != 0 {
@@ -633,23 +637,38 @@ func TestRoomFor(t *testing.T) {
 }
 
 func TestNodeMetadata(t *testing.T) {
-	old := map[string]any{joinConfKey: joinConf(oldToken), "version": "v1.36.6", "bare": "1.36.6", "image": imgPrev, "note": "was v1.36.6",
-		"user_data": "v1.36.6", "ssh_authorized_keys": "1.36.6", "empty": "", "number": 3.0}
+	from, _ := parseNodeImage(imgPrev, "ocid1.image.prev")
+	to, _ := parseNodeImage(imgNew, "ocid1.image.new")
 	token := joinToken{"newtok", "fedcba9876543210"}
-	got, changed, oldID, err := nodeMetadata(old, token, map[string]string{"v1.36.6": "v1.37.1", "1.36.6": "1.37.1", imgPrev: imgNew, "": "never"})
+	old := map[string]any{joinConfKey: joinConf(oldToken), "user_data": "v1.36.6", "ssh_authorized_keys": "1.36.6", "number": 3.0}
+	want := map[string]any{joinConfKey: joinConf("newtok.fedcba9876543210"), "user_data": "v1.36.6", "ssh_authorized_keys": "1.36.6", "number": 3.0}
+	var wantChanged []string
+	for i, tc := range [][2]string{
+		{"v1.36.6", "v1.37.1"}, {"1.36.6", "1.37.1"}, {imgPrev, imgNew}, {"ocid1.image.prev", "ocid1.image.new"},
+		{"k8s_version=v1.36.6\nx=1", "k8s_version=v1.37.1\nx=1"}, {"oci-oke-node-all-1.36.6", "oci-oke-node-all-1.37.1"},
+		{"1.36.6 1.36.6,1.36.6", "1.37.1 1.37.1,1.37.1"}, {"on 1.36.6.", "on 1.37.1."},
+		{"1.36.60", "1.36.60"}, {"11.36.6", "11.36.6"}, {"1.36.6.2", "1.36.6.2"}, {"0.1.36.6", "0.1.36.6"}, {"", ""},
+	} {
+		key := fmt.Sprintf("key-%02d", i)
+		old[key], want[key] = tc[0], tc[1]
+		if tc[0] != tc[1] {
+			wantChanged = append(wantChanged, key)
+		}
+	}
+	got, changed, oldID, err := nodeMetadata(old, token, from, to)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{joinConfKey: joinConf("newtok.fedcba9876543210"), "version": "v1.37.1", "bare": "1.37.1", "image": imgNew, "note": "was v1.36.6",
-		"user_data": "v1.36.6", "ssh_authorized_keys": "1.36.6", "empty": "", "number": 3.0}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("got  %v\nwant %v", got, want)
+	for k := range want {
+		if got[k] != want[k] {
+			t.Errorf("%s: %q became %q, want %q", k, old[k], got[k], want[k])
+		}
 	}
-	if !slices.Equal(changed, []string{"bare", joinConfKey, "image", "version"}) || oldID != "abcdef" {
-		t.Errorf("changed %v, old token id %q", changed, oldID)
+	if len(got) != len(want) || !slices.Equal(changed, append([]string{joinConfKey}, wantChanged...)) || oldID != "abcdef" {
+		t.Errorf("%d keys, changed %v, old token id %q", len(got), changed, oldID)
 	}
 	for name, conf := range map[string]any{"missing": nil, "not base64": "token: " + oldToken, "no token": base64.StdEncoding.EncodeToString([]byte("kind: Config"))} {
-		if _, _, _, err := nodeMetadata(map[string]any{joinConfKey: conf}, token, nil); err == nil {
+		if _, _, _, err := nodeMetadata(map[string]any{joinConfKey: conf}, token, from, to); err == nil {
 			t.Errorf("%s: accepted metadata the node can't rejoin with", name)
 		}
 	}
