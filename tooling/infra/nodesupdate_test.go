@@ -245,6 +245,7 @@ func TestFakeNodes(t *testing.T) {
 	}
 
 	switch {
+	case has("session refresh"):
 	case has("ce node-pool list"):
 		reply(m{"data": []m{{"id": "ocid1.nodepool.x", "name": nodePoolName}, {"id": "ocid1.nodepool.other", "name": "other"}}})
 	case has("ce node-pool-options get"):
@@ -589,6 +590,21 @@ func TestNodesUpdateFollowsAReplacementWhoseAnswerWasLost(t *testing.T) {
 	}
 	wantEvents(t, calls, append(append([]string{"pool v1.37.1"}, rollA...), rollB...)...)
 	wantUpgraded(t)
+}
+
+func TestNodesUpdateKeepsItsSessionAlive(t *testing.T) {
+	calls := simRepo(t, newSim("v1.36.6", "ocid1.image.prev"))
+	setVar(t, &sessionAge, 0)
+	if err := dispatch([]string{"nodes-update", "-y"}); err != nil {
+		t.Fatal(err)
+	}
+	// Once before the control plane, in both work requests, before each node and while each node boots.
+	log := readFile(t, calls)
+	for _, part := range []string{log[:strings.Index(log, "ce cluster update")], log[strings.Index(log, "via-image-details"):strings.Index(log, "kubectl uncordon")]} {
+		if !strings.Contains(part[strings.LastIndex(part, "session validate")+1:], "session refresh") {
+			t.Errorf("no session refresh in:\n%s", part)
+		}
+	}
 }
 
 func TestNodesOnlyReads(t *testing.T) {

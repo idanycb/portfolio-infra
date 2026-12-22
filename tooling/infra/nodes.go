@@ -320,6 +320,7 @@ type nodeEnv struct {
 	app, clusterID, poolID string
 	names                  map[string]string // image id -> name
 	sources                []imageSource
+	refreshed              time.Time // when keepSession last ran
 }
 
 type ociPool struct {

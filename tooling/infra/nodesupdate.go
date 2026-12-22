@@ -31,6 +31,7 @@ var (
 	stoppedGrace     = 3 * time.Minute // a replacement passes through STOPPED; longer means it won't start by itself
 	// The waits above add up to 105 minutes for one node, and the Bastion session that carries kubectl lives 3h.
 	lastNodeStart = 75 * time.Minute
+	sessionAge    = 15 * time.Minute // an OCI session lives an hour, less than an update may take
 )
 
 const joinTokenTTL = time.Hour
@@ -81,6 +82,7 @@ func cmdNodesUpdate(o opts) error {
 		return err
 	}
 
+	e.keepSession()
 	if s.Cluster != s.Want {
 		if err := e.upgradeControlPlane(s.Want); err != nil {
 			return err
@@ -130,6 +132,17 @@ func (e *nodeEnv) finish(before snapshot) error {
 	return nil
 }
 
+// keepSession refreshes the OCI session, which kubectl signs in with too, before it can end in the middle of a node.
+func (e *nodeEnv) keepSession() {
+	if e.oci.Auth != "security_token" || time.Since(e.refreshed) < sessionAge {
+		return
+	}
+	if _, err := e.oci.out("session", "refresh"); err != nil {
+		warnf("Could not refresh the OCI session: %v", err)
+	}
+	e.refreshed = time.Now()
+}
+
 func (e *nodeEnv) upgradeControlPlane(want string) error {
 	logf("Upgrading the control plane to %s. Running pods are not affected.", want)
 	if err := e.work("the control plane upgrade", controlPlaneWait, "ce", "cluster", "update",
@@ -176,6 +189,7 @@ func (e *nodeEnv) work(what string, wait time.Duration, args ...string) error {
 		return fmt.Errorf("OCI accepted %s but returned no work request to follow. Check with `infra nodes`, then rerun", what)
 	}
 	for deadline := time.Now().Add(wait); ; time.Sleep(nodesPoll) {
+		e.keepSession()
 		done, err := e.workDone(wr.ID)
 		if done || err != nil {
 			return err
@@ -226,6 +240,7 @@ type ociInstance struct {
 // replaceNode swaps one node's boot volume. Until OCI accepts the swap, any failure puts the node back into service.
 func (e *nodeEnv) replaceNode(n nodeView, s snapshot, known map[string]bool) (err error) {
 	logf("%s: starting", n.Name)
+	e.keepSession()
 	if err := e.othersCarry(n); err != nil {
 		return fmt.Errorf("not draining %s: %w", n.Name, err)
 	}
@@ -430,6 +445,7 @@ func (e *nodeEnv) waitNode(n nodeView, s snapshot, known map[string]bool) error 
 		}
 	}
 	for deadline := time.Now().Add(nodeWait); time.Now().Before(deadline); time.Sleep(nodesPoll) {
+		e.keepSession()
 		var inst ociInstance
 		if err := e.oci.json(&inst, "compute", "instance", "get", "--instance-id", n.ID); err != nil {
 			problem(err)
