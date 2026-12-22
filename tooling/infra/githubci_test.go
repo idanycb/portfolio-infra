@@ -25,15 +25,14 @@ case "$*" in
   "api repos/owner/repo/actions/variables/OCI_CREDENTIAL_ROTATION_LOCK --jq .value")
     [ -e "$lock" ] || { echo "HTTP 404" >&2; exit 1; }; cat "$lock" ;;
   "api --paginate --slurp repos/owner/repo/environments?per_page=100")
-    if [ -e "$STATE/env" ]; then echo '[{"total_count":1,"environments":[{"name":"production"}]}]'
+    if [ -e "$STATE/env" ]; then echo '[{"total_count":1,"environments":[{"name":"maintenance"}]}]'
     else echo '[{"total_count":0,"environments":[]}]'; fi ;;
-  "api user --jq .id") echo 7 ;;
-  "api --method PUT repos/owner/repo/environments/production"*) cat > /dev/null; touch "$STATE/env" ;;
-  "api --method POST repos/owner/repo/environments/production/deployment-branch-policies"*)
+  "api --method PUT repos/owner/repo/environments/maintenance"*) cat > "$STATE/env" ;;
+  "api --method POST repos/owner/repo/environments/maintenance/deployment-branch-policies"*)
     [ -z "$FAIL_POLICY" ] || exit 1; echo main >> "$STATE/policies" ;;
-  "api repos/owner/repo/environments/production")
-    echo '{"deployment_branch_policy":{"custom_branch_policies":true,"protected_branches":false},"protection_rules":[{"type":"required_reviewers","reviewers":[{"id":7}]}]}' ;;
-  "api --paginate --slurp repos/owner/repo/environments/production/deployment-branch-policies?per_page=100")
+  "api repos/owner/repo/environments/maintenance")
+    echo '{"deployment_branch_policy":{"custom_branch_policies":true,"protected_branches":false},"protection_rules":[{"type":"branch_policy"}'"$RULES"']}' ;;
+  "api --paginate --slurp repos/owner/repo/environments/maintenance/deployment-branch-policies?per_page=100")
     n=0; p=""
     if [ -e "$STATE/policies" ]; then
       while read -r b; do n=$((n+1)); p="$p${p:+,}{\"type\":\"branch\",\"name\":\"$b\"}"; done < "$STATE/policies"
@@ -57,7 +56,7 @@ case "$*" in
   *"resource-manager stack list"*) echo '{"data":[{"id":"stk"}]}' ;;
   *"get-stack-tf-state"*)
     while [ $# -gt 0 ]; do [ "$1" = --file ] && f="$2"; shift; done
-    echo '{"outputs":{"github_ci":{"value":{"repository_id":"42","domain_url":"https://idcs","trust_id":"t1","environment":"production","branch":"main","audience":"a","resource_type":"r","tenancy_ocid":"ten","region":"eu-frankfurt-1"}}}}' > "$f" ;;
+    echo '{"outputs":{"github_ci":{"value":{"repository_id":"42","domain_url":"https://idcs","trust_id":"t1","environment":"maintenance","branch":"main","audience":"a","resource_type":"r","tenancy_ocid":"ten","region":"eu-frankfurt-1"}}}}' > "$f" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `
@@ -73,6 +72,7 @@ func ciRepo(t *testing.T) (state string) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("STATE", state)
 	t.Setenv("FAIL_POLICY", "")
+	t.Setenv("RULES", "")
 	return state
 }
 
@@ -117,6 +117,37 @@ func TestHalfCreatedEnvironmentIsRepaired(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(state, "policies")); got != "main\n" {
 		t.Errorf("branch policies = %q, want exactly main", got)
+	}
+}
+
+func TestEnvironmentIsCreatedWithoutReviewers(t *testing.T) {
+	state := ciRepo(t)
+	if err := dispatch([]string{"setup-ci", "-y"}); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}`
+	if got := readFile(t, filepath.Join(state, "env")); got != want {
+		t.Errorf("created the environment with %s, want %s", got, want)
+	}
+}
+
+func TestEnvironmentThatWouldHoldUpTheScheduledJobIsRefused(t *testing.T) {
+	for name, rule := range map[string]string{
+		"reviewers":  `,{"type":"required_reviewers","reviewers":[{"type":"User"}]}`,
+		"wait timer": `,{"type":"wait_timer","wait_timer":30}`,
+	} {
+		for _, cmd := range []string{"setup-ci", "rotate-secret"} {
+			t.Run(cmd+" "+name, func(t *testing.T) {
+				state := ciRepo(t)
+				t.Setenv("RULES", rule)
+				os.WriteFile(filepath.Join(state, "env"), nil, 0o644)
+				os.WriteFile(filepath.Join(state, "policies"), []byte("main\n"), 0o644)
+				err := dispatch([]string{cmd, "-y"})
+				if err == nil || !strings.Contains(err.Error(), "would hold up the scheduled job") {
+					t.Errorf("err = %v, want a refusal that names the reason", err)
+				}
+			})
+		}
 	}
 }
 

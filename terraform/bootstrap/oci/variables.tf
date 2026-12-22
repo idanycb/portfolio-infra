@@ -69,9 +69,9 @@ variable "github_repository_id" {
 }
 
 variable "github_environment" {
-  description = "GitHub deployment environment whose jobs get CI access. Must match the workflow's environment."
+  description = "GitHub environment whose jobs get read-only CI access. Must match the workflow's environment."
   type        = string
-  default     = "production"
+  default     = "maintenance"
 
   validation {
     condition     = can(regex("^[A-Za-z0-9_.-]+$", var.github_environment))
@@ -95,23 +95,6 @@ variable "local_state_bucket_name" {
   description = "Object Storage bucket holding state for the stacks applied only from the laptop (localOnlyStacks in tooling/infra/stacks.go). CI has no access to it. Must match localStateBucket there."
   type        = string
   default     = "tf-state-local"
-}
-
-variable "ci_runs_bucket_name" {
-  description = "Object Storage bucket holding the full Terraform output of CI runs. Must match runsBucket in tooling/infra/stacks.go."
-  type        = string
-  default     = "ci-runs"
-}
-
-variable "ci_runs_retention_days" {
-  description = "Days before CI run logs are deleted."
-  type        = number
-  default     = 30
-
-  validation {
-    condition     = var.ci_runs_retention_days >= 1 && floor(var.ci_runs_retention_days) == var.ci_runs_retention_days
-    error_message = "ci_runs_retention_days must be a whole number of at least 1."
-  }
 }
 
 variable "freeform_tags" {
