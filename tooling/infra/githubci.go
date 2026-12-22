@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// setup-ci and rotate-secret: the GitHub environment CI deploys from, and the
+// setup-ci and rotate-secret: the GitHub environment CI's scheduled maintenance job runs in, and the
 // OCI identity-domain app whose client credentials CI exchanges its OIDC token with.
 
 const (
@@ -206,12 +206,8 @@ func (g *githubCI) ensureEnvironment(create bool) error {
 		if !create {
 			return fmt.Errorf("missing environment '%s'. Run: infra setup-ci", g.environment)
 		}
-		reviewer, err := gh("api", "user", "--jq", ".id")
-		if err != nil {
-			return err
-		}
-		logf("Creating environment '%s' with the signed-in user as reviewer", g.environment)
-		body := fmt.Sprintf(`{"reviewers":[{"type":"User","id":%s}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}`, strings.TrimSpace(reviewer))
+		logf("Creating environment '%s' without reviewers", g.environment)
+		body := `{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}`
 		if err := ghInput(body, "api", "--method", "PUT", g.envPath, "--silent", "--input", "-"); err != nil {
 			return fmt.Errorf("could not create environment '%s': %w", g.environment, err)
 		}
@@ -226,21 +222,21 @@ func (g *githubCI) ensureEnvironment(create bool) error {
 			Protected bool `json:"protected_branches"`
 		} `json:"deployment_branch_policy"`
 		Rules []struct {
-			Type      string            `json:"type"`
 			Reviewers []json.RawMessage `json:"reviewers"`
+			WaitTimer int               `json:"wait_timer"`
 		} `json:"protection_rules"`
 	}
 	if err := ghJSON(&env, "api", g.envPath); err != nil {
 		return err
 	}
-	reviewed := slices.ContainsFunc(env.Rules, func(r struct {
-		Type      string            `json:"type"`
-		Reviewers []json.RawMessage `json:"reviewers"`
-	}) bool {
-		return r.Type == "required_reviewers" && len(r.Reviewers) > 0
-	})
-	if !env.Policy.Custom || env.Policy.Protected || !reviewed {
-		return fmt.Errorf("verify required reviewers and custom deployment branches on '%s', then retry", g.environment)
+	// Nobody is there to approve a scheduled job. CI's OCI access is read-only, so the branch policy is gate enough.
+	for _, r := range env.Rules {
+		if len(r.Reviewers) > 0 || r.WaitTimer > 0 {
+			return fmt.Errorf("'%s' has required reviewers or a wait timer, which would hold up the scheduled job. Remove them in the environment's settings, then retry", g.environment)
+		}
+	}
+	if !env.Policy.Custom || env.Policy.Protected {
+		return fmt.Errorf("limit '%s' to selected branches in the environment's settings, then retry", g.environment)
 	}
 
 	type branchPolicy struct{ Type, Name string }
