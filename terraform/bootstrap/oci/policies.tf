@@ -1,7 +1,6 @@
 locals {
 
   state_bucket      = "target.bucket.name = '${var.state_bucket_name}'"
-  ci_runs_bucket    = "target.bucket.name = '${var.ci_runs_bucket_name}'"
   local_bucket      = "target.bucket.name = '${var.local_state_bucket_name}'"
   oke_key_condition = "target.key.id = '${oci_kms_key.oke_secrets.id}'"
 
@@ -9,10 +8,7 @@ locals {
     { permission = "inspect compartments", scope = "compartment ${var.parent_compartment_name}" },
 
     { permission = "manage virtual-network-family", scope = "compartment network" },
-    # CI manages the Bastion but cannot open sessions (BASTION_SESSION_CREATE is part of `manage` on bastion-session):
-    # https://docs.oracle.com/en-us/iaas/Content/Bastion/Reference/bastionpolicyreference.htm
-    # Only `infra tunnel` on the laptop (the local group) needs sessions.
-    { permission = "manage bastion-family", scope = "compartment network", ci_conditions = ["request.permission != 'BASTION_SESSION_CREATE'"] },
+    { permission = "manage bastion-family", scope = "compartment network" },
     # CreateBastion also checks these in the Bastion's compartment (Bastion IAM policy reference).
     { permission = "read instance-family", scope = "compartment network" },
     { permission = "read instance-agent-plugins", scope = "compartment network" },
@@ -36,6 +32,8 @@ locals {
 
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.state_bucket] },
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.state_bucket] },
+    { permission = "read buckets", scope = "compartment terraform", conditions = [local.local_bucket] },
+    { permission = "manage objects", scope = "compartment terraform", conditions = [local.local_bucket] },
   ]
 
   # The local-only tunnel-token stack. CI gets none of these.
@@ -61,20 +59,39 @@ locals {
     [for p in ["subnets", "vnics", "network-security-groups"] : { permission = "use ${p}", scope = "compartment network" }],
   )
 
-  group_only_grants = concat([
-    { permission = "read buckets", scope = "compartment terraform", conditions = [local.local_bucket] },
-    { permission = "manage objects", scope = "compartment terraform", conditions = [local.local_bucket] },
-    { permission = "read buckets", scope = "compartment terraform", conditions = [local.ci_runs_bucket] },
-    { permission = "read objects", scope = "compartment terraform", conditions = [local.ci_runs_bucket] },
-  ], local.tunnel_group_grants)
-  ci_only_grants = [
-    { permission = "manage objects", scope = "compartment terraform", conditions = [local.ci_runs_bucket, "request.permission = 'OBJECT_CREATE'"] },
-  ]
-
   group_statements = [
-    for g in concat(local.runner_grants, local.group_only_grants) :
+    for g in concat(local.runner_grants, local.tunnel_group_grants) :
     "Allow group ${var.group_name} to ${g.permission} in ${g.scope}${length(try(g.conditions, [])) > 0 ? " where all { ${join(", ", g.conditions)} }" : ""}"
   ]
+
+  # Read-only, for the maintenance job: a drift plan of `network` and `oke` (with -lock=false, so it writes no lock
+  # object) and the node image check. Only the laptop changes infrastructure, so never add `manage` here, nor a `use`
+  # without a request.permission condition. Verbs come from the policy reference:
+  # https://docs.oracle.com/en-us/iaas/Content/Identity/Reference/corepolicyreference.htm
+  ci_grants = concat(
+    [{ permission = "inspect compartments", scope = "compartment ${var.parent_compartment_name}" }],
+    # `inspect` covers no NAT gateway operation, and GetBastion needs `read`.
+    [
+      for p in ["inspect vcns", "inspect subnets", "inspect route-tables", "inspect security-lists", "inspect service-gateways", "read nat-gateways", "read bastion"] :
+      { permission = p, scope = "compartment network" }
+    ],
+    # Listing an NSG's rules needs `use`, which would also let CI change NSG membership.
+    [
+      for p in ["INSPECT", "READ", "LIST_SECURITY_RULES"] :
+      { permission = "use network-security-groups", scope = "compartment network", conditions = ["request.permission = 'NETWORK_SECURITY_GROUP_${p}'"] }
+    ],
+    # `inspect instances` is for GetNodePoolOptions, `inspect instance-images` for GetImage.
+    [
+      for p in ["read clusters", "read cluster-node-pools", "inspect instances", "inspect instance-images", "inspect vaults", "inspect keys"] :
+      { permission = p, scope = "compartment app" }
+    ],
+    # The backend lists the bucket to find workspaces.
+    [{ permission = "inspect objects", scope = "compartment terraform", conditions = [local.state_bucket] }],
+    [
+      for stack in ["network", "oke"] :
+      { permission = "read objects", scope = "compartment terraform", conditions = [local.state_bucket, "target.object.name = '${stack}/oci/terraform.tfstate'"] }
+    ],
+  )
 
   # Restrict every grant to this repository, branch and environment.
   ci_principal_conditions = concat(
@@ -83,8 +100,8 @@ locals {
   )
 
   ci_statements = [
-    for g in concat(local.runner_grants, local.ci_only_grants) :
-    "Allow any-user to ${g.permission} in ${g.scope} where all { ${join(", ", concat(local.ci_principal_conditions, try(g.conditions, []), try(g.ci_conditions, [])))} }"
+    for g in local.ci_grants :
+    "Allow any-user to ${g.permission} in ${g.scope} where all { ${join(", ", concat(local.ci_principal_conditions, try(g.conditions, [])))} }"
   ]
 
   # VCN-Native pod networking acts as the cluster itself. Its cluster OCID doesn't exist yet when this
@@ -123,10 +140,6 @@ locals {
     "Allow any-user to read log-content in compartment ${var.parent_compartment_name} where all { request.principal.type = 'serviceconnector', request.principal.compartment.id = '${local.tunnel_compartment_id}' }",
   ]
 
-  objectstorage_statements = [
-    "Allow service objectstorage-${var.region} to manage object-family in compartment terraform",
-  ]
-
   # OCI Functions attaches function apps to the functions subnet and pulls their images from OCIR.
   faas_statements = [
     "Allow service faas to use virtual-network-family in compartment network",
@@ -147,14 +160,14 @@ module "policies" {
     supplied_policies = {
       "TERRAFORM-RUNNERS-POLICY" = {
         name           = "${var.group_name}-policy"
-        description    = "Scopes ${var.group_name} to the ${var.parent_compartment_name} compartments, the state bucket and the CI run logs."
+        description    = "Scopes ${var.group_name} to the ${var.parent_compartment_name} compartments and the state buckets."
         compartment_id = local.compartment_keys.parent
         statements     = local.group_statements
         freeform_tags  = var.freeform_tags
       }
       "TERRAFORM-CI-POLICY" = {
         name           = "terraform-ci-policy"
-        description    = "Same access for GitHub Actions runs of repository ${var.github_repository_id}, environment ${var.github_environment}, on ${local.github_ref}, plus writing run logs."
+        description    = "Read-only access for GitHub Actions runs of repository ${var.github_repository_id}, environment ${var.github_environment}, on ${local.github_ref}."
         compartment_id = local.compartment_keys.parent
         statements     = local.ci_statements
         freeform_tags  = var.freeform_tags
@@ -178,13 +191,6 @@ module "policies" {
         description    = "Lets OCI Functions attach the tunnel token functions to the functions subnet and pull their images."
         compartment_id = local.compartment_keys.parent
         statements     = local.faas_statements
-        freeform_tags  = var.freeform_tags
-      }
-      "OBJECTSTORAGE-LIFECYCLE-POLICY" = {
-        name           = "objectstorage-lifecycle-policy"
-        description    = "Lets Object Storage delete expired CI run logs in ${var.ci_runs_bucket_name}."
-        compartment_id = local.compartment_keys.parent
-        statements     = local.objectstorage_statements
         freeform_tags  = var.freeform_tags
       }
     }
