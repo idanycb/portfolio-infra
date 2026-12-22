@@ -13,8 +13,14 @@ const (
 	tfRoot           = "terraform"
 	stateBucket      = "tf-state"
 	localStateBucket = "tf-state-local"
-	ormTFVersion     = "1.5.x"
+
+	// The newest Terraform that Resource Manager runs. Renovate moves it, together with
+	// BOOTSTRAP_TERRAFORM in terraform.yml, when Oracle's list of supported versions grows.
+	ormTFVersion = "1.5.7"
 )
+
+// ormTFSeries is ormTFVersion the way Resource Manager takes it: 1.5.x.
+func ormTFSeries() string { return ormTFVersion[:strings.LastIndex(ormTFVersion, ".")] + ".x" }
 
 // localOnlyStacks hold or create credentials CI must not reach. Their state
 // lives in a bucket CI cannot read, and the maintenance check skips them.

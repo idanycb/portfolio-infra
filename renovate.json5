@@ -29,6 +29,14 @@
         '{ "homepage": "https://docs.oracle.com/en-us/iaas/releasenotes/services/conteng/index.htm", "releases": [releases.version.$match(/-K8s-(\\d+)-(\\d+)-(\\d+)-support/i).{ "version": "v" & $join(groups, ".") }] }',
       ],
     },
+    // The Terraform versions Resource Manager runs. Only rows of the supported table match, not the retired one.
+    "resource-manager": {
+      defaultRegistryUrlTemplate: "https://docs.oracle.com/en-us/iaas/Content/ResourceManager/Reference/terraformversions.htm",
+      format: "plain",
+      transformTemplates: [
+        '{ "homepage": "https://docs.oracle.com/en-us/iaas/Content/ResourceManager/Reference/terraformversions.htm", "releases": [releases.version.$match(/id="supported__[^>]*>[0-9.]+x \\(([0-9.]+)\\)/).{ "version": groups[0] }] }',
+      ],
+    },
   },
 
   customManagers: [
@@ -39,6 +47,15 @@
       matchStrings: ['variable "kubernetes_version" \\{[^}]*?\\sdefault\\s*=\\s*"(?<currentValue>v[\\d.]+)"'],
       depNameTemplate: "oke-kubernetes",
       datasourceTemplate: "custom.oke",
+      versioningTemplate: "semver",
+    },
+    {
+      description: "Terraform version of the bootstrap stack",
+      customType: "regex",
+      managerFilePatterns: ["/^tooling/infra/stacks\\.go$/", "/^\\.github/workflows/terraform\\.yml$/"],
+      matchStrings: ['(?:ormTFVersion = "|BOOTSTRAP_TERRAFORM: )(?<currentValue>[\\d.]+)'],
+      depNameTemplate: "resource-manager-terraform",
+      datasourceTemplate: "custom.resource-manager",
       versioningTemplate: "semver",
     },
     {
@@ -132,6 +149,12 @@
       separateMultipleMinor: true, // the control plane upgrades one minor at a time
       minimumReleaseAge: null, // the release notes page has no dates to age against
       prBodyNotes: ["**Merging applies nothing.** From the laptop, run `infra plan oke`, `infra apply oke`, then `infra nodes-update`. The plan fails if the region doesn't offer this version yet. If several minors are open, merge and apply the lowest first."],
+    },
+    {
+      matchDatasources: ["custom.resource-manager"],
+      groupName: null,
+      minimumReleaseAge: null, // the page dates the support, not the release
+      prBodyNotes: ["Oracle's Resource Manager now runs this Terraform version. **Merging applies nothing.** From the laptop, run `infra plan bootstrap`, which moves the stack to it. Expect no changes to resources, then run `infra apply bootstrap`."],
     },
     // CI installs the Go version in the root go.mod, so keep it current.
     { matchFileNames: ["go.mod"], matchDepTypes: ["golang"], rangeStrategy: "bump" },

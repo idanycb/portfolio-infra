@@ -188,3 +188,9 @@ func captureStdout(t *testing.T, fn func()) string {
 	os.Stdout = old
 	return <-done
 }
+
+func TestCIValidatesBootstrapWithTheResourceManagerVersion(t *testing.T) {
+	if !strings.Contains(readFile(t, "../../.github/workflows/terraform.yml"), "\n  BOOTSTRAP_TERRAFORM: "+ormTFVersion+"\n") {
+		t.Errorf("BOOTSTRAP_TERRAFORM in terraform.yml is not ormTFVersion (%s)", ormTFVersion)
+	}
+}

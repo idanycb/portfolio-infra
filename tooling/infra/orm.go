@@ -255,10 +255,10 @@ func (m *ormStack) plan() error {
 		return err
 	}
 	if m.id == "" {
-		logf("Creating stack '%s' (Terraform %s)", m.displayName(), ormTFVersion)
+		logf("Creating stack '%s' (Terraform %s)", m.displayName(), ormTFSeries())
 		id, err := m.oci.out("resource-manager", "stack", "create", "--compartment-id", m.oci.Tenancy,
 			"--display-name", m.displayName(), "--description", "Managed from the repository's infra CLI.",
-			"--config-source", zipFile, "--terraform-version", ormTFVersion, "--variables", variables,
+			"--config-source", zipFile, "--terraform-version", ormTFSeries(), "--variables", variables,
 			"--query", "data.id", "--raw-output")
 		if err != nil {
 			return fmt.Errorf("stack creation failed: %w", err)
@@ -267,7 +267,7 @@ func (m *ormStack) plan() error {
 	} else {
 		logf("Updating stack '%s'", m.displayName())
 		if _, err := m.oci.out("resource-manager", "stack", "update", "--stack-id", m.id, "--config-source", zipFile,
-			"--terraform-version", ormTFVersion, "--variables", variables, "--force"); err != nil {
+			"--terraform-version", ormTFSeries(), "--variables", variables, "--force"); err != nil {
 			return fmt.Errorf("stack update failed: %w", err)
 		}
 	}
