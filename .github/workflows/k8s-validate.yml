@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &paths
       - kubernetes/**
+      - terraform/stacks/oci/oke/variables.tf  # the Kubernetes version to validate against
       - tooling/**
       - go.mod
       - go.sum
