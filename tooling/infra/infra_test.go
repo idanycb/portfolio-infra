@@ -13,7 +13,6 @@ echo "oci $*" >> "$CALLS"
 case "$*" in
   *"session validate"*) ;;
   *"os ns get"*) echo ns1 ;;
-  *"os object put"*) ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `
@@ -24,7 +23,7 @@ for a in "$@"; do
   case "$a" in -out=*) echo "plan-$PLAN_VERSION" > "${1#-chdir=}/${a#-out=}" ;; esac
 done
 case "$2" in
-  plan) if [ "$3" = -json ]; then echo '{"type":"planned_change","@message":"null_resource.x: Plan to create"}' && echo '{"type":"version","@message":"Terraform 1.17"}'; fi ;;
+  state) echo null_resource.x ;;
   output) echo '{"name":{"value":"net","sensitive":false},"secret":{"value":"hunter2","sensitive":true}}' ;;
 esac
 `
@@ -95,18 +94,32 @@ func TestApplyRefusesAChangedPlan(t *testing.T) {
 	}
 }
 
-func TestLocalOnlyStacksNeverRunInCIAndKeepStateApart(t *testing.T) {
+func TestCIRefusesToOpenAnyStack(t *testing.T) {
 	calls := repo(t)
-	os.Rename("terraform/stacks/oci/network", "terraform/stacks/oci/creds")
-	setVar(t, &localOnlyStacks, []string{"creds"})
 	t.Setenv("CI", "true")
-	for _, cmd := range []string{"plan", "apply", "output", "init"} {
-		if err := dispatch([]string{cmd, "creds"}); err == nil || !strings.Contains(err.Error(), "laptop only") {
-			t.Errorf("%s creds in CI: %v", cmd, err)
+	for _, args := range [][]string{
+		{"init", "network"}, {"plan", "network"}, {"apply", "network", "-y"}, {"output", "network"}, {"tf", "network", "state", "list"},
+		{"plan", "bootstrap"}, {"apply", "bootstrap", "-y"}, {"output", "bootstrap"}, {"bootstrap", "-y"}, {"nodes"}, {"nodes-update", "-y"},
+	} {
+		if err := dispatch(args); err == nil || !strings.Contains(err.Error(), "refusing to run in CI") {
+			t.Errorf("%v in CI: %v", args, err)
 		}
 	}
 	if _, err := os.Stat(calls); err == nil {
 		t.Errorf("tools ran in CI:\n%s", readFile(t, calls))
+	}
+}
+
+func TestLocalOnlyStacksKeepStateApartAndOutOfTheMaintenanceCheck(t *testing.T) {
+	calls := repo(t)
+	os.Rename("terraform/stacks/oci/network", "terraform/stacks/oci/creds")
+	setVar(t, &localOnlyStacks, []string{"creds"})
+	if s := maintenanceStacks(); len(s) != 0 {
+		t.Errorf("the maintenance check covers %v", s)
+	}
+	t.Setenv("CI", "true")
+	if _, err := openLocal(opts{maintenance: true}, Stack{Name: "creds", Cloud: "oci", Dir: "terraform/stacks/oci/creds"}); err == nil || !strings.Contains(err.Error(), "refusing to run in CI") {
+		t.Errorf("maintenance opened a local-only stack in CI: %v", err)
 	}
 	t.Setenv("CI", "")
 	if err := dispatch([]string{"init", "creds"}); err != nil {
@@ -114,23 +127,6 @@ func TestLocalOnlyStacksNeverRunInCIAndKeepStateApart(t *testing.T) {
 	}
 	if !strings.Contains(readFile(t, calls), "-backend-config=bucket=tf-state-local") {
 		t.Errorf("local-only state not in tf-state-local:\n%s", readFile(t, calls))
-	}
-}
-
-func TestCIPlanPrintsOnlyTheSummaryAndSavesTheFullLog(t *testing.T) {
-	calls := repo(t)
-	t.Setenv("CI", "true")
-	t.Setenv("GITHUB_RUN_ID", "42")
-	stdout := captureStdout(t, func() {
-		if err := dispatch([]string{"plan", "network"}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if !strings.Contains(stdout, "Plan to create") || strings.Contains(stdout, "Terraform 1.17") {
-		t.Errorf("summary = %q", stdout)
-	}
-	if !strings.Contains(readFile(t, calls), "--bucket-name ci-runs --name network/oci/42-1/plan.txt") {
-		t.Errorf("full log not saved:\n%s", readFile(t, calls))
 	}
 }
 

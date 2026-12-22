@@ -30,10 +30,11 @@ type nodeImage struct {
 	Built        time.Time // build date in the name
 	Build        int       // the number after the date
 	K8s          string    // Kubernetes version without the leading v
+	Release      int       // the number after the Kubernetes version
 	Name, ID     string
 }
 
-var nodeImageName = regexp.MustCompile(`^Oracle-Linux-(\d+)\.(\d+)-aarch64-(\d{4}\.\d{2}\.\d{2})-(\d+)-OKE-(\d+\.\d+\.\d+)-\d+$`)
+var nodeImageName = regexp.MustCompile(`^Oracle-Linux-(\d+)\.(\d+)-aarch64-(\d{4}\.\d{2}\.\d{2})-(\d+)-OKE-(\d+\.\d+\.\d+)-(\d+)$`)
 
 // parseNodeImage accepts only aarch64 Oracle Linux OKE images. GPU, x86 and
 // anything else the name does not spell out is rejected.
@@ -49,12 +50,14 @@ func parseNodeImage(name, id string) (nodeImage, error) {
 	major, _ := strconv.Atoi(m[1])
 	minor, _ := strconv.Atoi(m[2])
 	build, _ := strconv.Atoi(m[4])
-	return nodeImage{Major: major, Minor: minor, Built: built, Build: build, K8s: m[5], Name: name, ID: id}, nil
+	release, _ := strconv.Atoi(m[6])
+	return nodeImage{Major: major, Minor: minor, Built: built, Build: build, K8s: m[5], Release: release, Name: name, ID: id}, nil
 }
 
+// newerThan compares builds for the same Kubernetes version.
 func (a nodeImage) newerThan(b nodeImage) bool {
 	return cmp.Or(a.Built.Compare(b.Built), cmp.Compare(a.Major, b.Major), cmp.Compare(a.Minor, b.Minor),
-		cmp.Compare(a.Build, b.Build), strings.Compare(a.Name, b.Name)) > 0
+		cmp.Compare(a.Build, b.Build), cmp.Compare(a.Release, b.Release)) > 0
 }
 
 // imageSource is one entry of the node pool options: an image OKE offers.
@@ -62,13 +65,15 @@ type imageSource struct{ Name, ID string }
 
 // newestImage is the newest image of current's OS major built for k8s
 // (a version with or without the leading v). It is current itself when nothing
-// eligible is newer, so an update never downgrades.
+// eligible is newer, so an update never downgrades. When current was built for
+// another Kubernetes version (the pool was just upgraded), every eligible image
+// beats it, whatever its build date.
 func newestImage(sources []imageSource, current nodeImage, k8s string) nodeImage {
 	k8s = strings.TrimPrefix(k8s, "v")
 	best := current
 	for _, s := range sources {
 		img, err := parseNodeImage(s.Name, s.ID)
-		if err == nil && img.Major == current.Major && img.K8s == k8s && img.newerThan(best) {
+		if err == nil && img.Major == current.Major && img.K8s == k8s && (best.K8s != k8s || img.newerThan(best)) {
 			best = img
 		}
 	}
@@ -224,41 +229,42 @@ type ociPool struct {
 	} `json:"data"`
 }
 
-func newNodeEnv(o opts) (*nodeEnv, func(), error) {
+// findNodePool locates the pool through the network and oke outputs with OCI API calls only: no cluster, no Bastion.
+func findNodePool(o opts) (*nodeEnv, error) {
 	netOuts, err := stackOutputs(o, "network")
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not read the network stack outputs. Is the stack applied? %w", err)
+		return nil, fmt.Errorf("could not read the network stack outputs. Is the stack applied? %w", err)
 	}
 	var comps map[string]string
 	if c, ok := netOuts["compartment_ids"]; ok {
 		json.Unmarshal(c.Value, &comps)
 	}
 	if comps["app"] == "" {
-		return nil, nil, errors.New("the network stack has no compartment_ids.app output")
+		return nil, errors.New("the network stack has no compartment_ids.app output")
 	}
 	okeOuts, err := stackOutputs(o, "oke")
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not read the oke stack outputs. Is the stack applied? %w", err)
+		return nil, fmt.Errorf("could not read the oke stack outputs. Is the stack applied? %w", err)
 	}
 	clusterID, err := outputString(okeOuts, "cluster_id")
 	if err != nil {
-		return nil, nil, errors.New("the oke stack has no cluster_id output")
+		return nil, errors.New("the oke stack has no cluster_id output")
 	}
 	oci, err := loadSession(or(o.profile, "TERRAFORM"), o.region)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := oci.require(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := oci.ensureSession(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var pools struct {
 		Data []struct{ ID, Name string }
 	}
 	if err := oci.json(&pools, "ce", "node-pool", "list", "--compartment-id", comps["app"], "--cluster-id", clusterID, "--all"); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	e := &nodeEnv{oci: oci, app: comps["app"], names: map[string]string{}}
 	for _, p := range pools.Data {
@@ -267,7 +273,15 @@ func newNodeEnv(o opts) (*nodeEnv, func(), error) {
 		}
 	}
 	if e.poolID == "" {
-		return nil, nil, fmt.Errorf("no node pool %s in cluster %s", nodePoolName, clusterID)
+		return nil, fmt.Errorf("no node pool %s in cluster %s", nodePoolName, clusterID)
+	}
+	return e, nil
+}
+
+func newNodeEnv(o opts) (*nodeEnv, func(), error) {
+	e, err := findNodePool(o)
+	if err != nil {
+		return nil, nil, err
 	}
 	_, closeCluster, err := openCluster(o)
 	if err != nil {
@@ -289,8 +303,13 @@ func (e *nodeEnv) imageSources() ([]imageSource, error) {
 			}
 		}
 	}
-	if err := e.oci.json(&res, "ce", "node-pool-options", "get", "--node-pool-option-id", "all", "--compartment-id", e.app); err != nil {
+	// Without all patch versions OKE may leave out the images for the pool's own version once a newer patch exists.
+	if err := e.oci.json(&res, "ce", "node-pool-options", "get", "--node-pool-option-id", "all", "--compartment-id", e.app,
+		"--should-list-all-patch-versions", "true"); err != nil {
 		return nil, err
+	}
+	if len(res.Data.Sources) == 0 {
+		return nil, errors.New("OKE listed no node images")
 	}
 	for _, s := range res.Data.Sources {
 		e.sources = append(e.sources, imageSource{s.Name, s.ID})
@@ -354,21 +373,35 @@ func (e *nodeEnv) bootImageID(ad, instance string) (string, error) {
 	return "", nil
 }
 
-func (e *nodeEnv) snapshot() (snapshot, error) {
-	var pool ociPool
-	if err := e.oci.json(&pool, "ce", "node-pool", "get", "--node-pool-id", e.poolID); err != nil {
-		return snapshot{}, err
+// pool reads the node pool, its image and the newest image it could run.
+func (e *nodeEnv) pool() (pool ociPool, current, newest nodeImage, err error) {
+	if err = e.oci.json(&pool, "ce", "node-pool", "get", "--node-pool-id", e.poolID); err != nil {
+		return
 	}
 	sources, err := e.imageSources()
+	if err != nil {
+		return
+	}
+	current = e.image(pool.Data.NodeSourceDetails.ImageID)
+	if current.Name == "" || current.K8s == "" {
+		err = fmt.Errorf("the node pool image %s is not an Oracle Linux aarch64 OKE image I can read", current.ID)
+		return
+	}
+	newest = newestImage(sources, current, pool.Data.K8s)
+	if "v"+newest.K8s != pool.Data.K8s {
+		// Not "up to date": the pool was upgraded and still boots an image of the old version.
+		err = fmt.Errorf("OKE lists no Oracle Linux %d aarch64 image for the pool's Kubernetes %s", current.Major, pool.Data.K8s)
+	}
+	return
+}
+
+func (e *nodeEnv) snapshot() (snapshot, error) {
+	pool, cur, newest, err := e.pool()
 	if err != nil {
 		return snapshot{}, err
 	}
 	if pool.Data.NodeSourceDetails.BootGB == 0 {
 		return snapshot{}, fmt.Errorf("the node pool %s reports no boot volume size", e.poolID)
-	}
-	cur := e.image(pool.Data.NodeSourceDetails.ImageID)
-	if cur.Name == "" || cur.K8s == "" {
-		return snapshot{}, fmt.Errorf("the node pool image %s is not an Oracle Linux aarch64 OKE image I can read", cur.ID)
 	}
 	raw, err := e.kubeNodes()
 	if err != nil {
@@ -378,7 +411,7 @@ func (e *nodeEnv) snapshot() (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
-	s := snapshot{PoolID: e.poolID, BootGB: pool.Data.NodeSourceDetails.BootGB, Current: cur, Newest: newestImage(sources, cur, pool.Data.K8s)}
+	s := snapshot{PoolID: e.poolID, BootGB: pool.Data.NodeSourceDetails.BootGB, Current: cur, Newest: newest}
 	for _, n := range pool.Data.Nodes {
 		id, err := e.bootImageID(n.AD, n.ID)
 		if err != nil {

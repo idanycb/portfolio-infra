@@ -61,9 +61,33 @@ func TestNewestImage(t *testing.T) {
 		{"a minor bump 9.8 to 9.9 is accepted", src(imgNew, imgMinor), imgOld, imgMinor},
 		{"never downgrades when the pool image is newer than every offer", src(imgOld), imgNew, imgNew},
 		{"keeps the pool image when OKE no longer lists it", nil, imgOld, imgOld},
+		{"compares the release number as a number", src(imgOld, "Oracle-Linux-9.8-aarch64-2026.10.01-0-OKE-1.37.1-10000"), imgOld, "Oracle-Linux-9.8-aarch64-2026.10.01-0-OKE-1.37.1-10000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := newestImage(tc.sources, cur(tc.current), "v1.37.1"); got.Name != tc.want {
+				t.Errorf("got %s, want %s", got.Name, tc.want)
+			}
+		})
+	}
+
+	// The pool was upgraded and still boots the old version's image: the new version's images win on any build date.
+	const (
+		img2      = "Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.35.2-2322"
+		img10     = "Oracle-Linux-9.8-aarch64-2026.11.20-0-OKE-1.35.10-2322"
+		img10Prev = "Oracle-Linux-9.8-aarch64-2026.09.01-0-OKE-1.35.10-2100"
+	)
+	for _, tc := range []struct {
+		name    string
+		sources []imageSource
+		want    string
+	}{
+		{"same build date and number", src(img2, img10), img10},
+		{"only an older build", src(img2, img10Prev), img10Prev},
+		{"the newest of several", src(img10Prev, img10, img2), img10},
+		{"none for the new version", src(img2), img2},
+	} {
+		t.Run("upgraded pool: "+tc.name, func(t *testing.T) {
+			if got := newestImage(tc.sources, cur(img2), "v1.35.10"); got.Name != tc.want {
 				t.Errorf("got %s, want %s", got.Name, tc.want)
 			}
 		})

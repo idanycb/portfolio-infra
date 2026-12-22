@@ -1,14 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +44,11 @@ type planMeta struct {
 
 var backendBlock = regexp.MustCompile(`(?m)^\s*backend\s+"oci"`)
 
+// ciRefusal is why no command but maintenance-check opens a stack in CI. That one only reads, and never a local-only stack.
+func ciRefusal(s Stack) error {
+	return fmt.Errorf("refusing to run in CI: %s is planned, applied and read from the laptop only", s.Name)
+}
+
 // openLocal signs in, takes the stack lock and checks the stack keeps remote
 // state. The lock is held until the process exits.
 func openLocal(o opts, s Stack) (*localStack, error) {
@@ -56,8 +58,8 @@ func openLocal(o opts, s Stack) (*localStack, error) {
 	if s.Cloud != "oci" {
 		return nil, fmt.Errorf("local runs for %q are not implemented yet", s.Cloud)
 	}
-	if inCI() && s.LocalOnly() {
-		return nil, fmt.Errorf("%s is applied from the laptop only, never from CI", s.Name)
+	if inCI() && (!o.maintenance || s.LocalOnly()) {
+		return nil, ciRefusal(s)
 	}
 	oci, err := o.authFor(s)
 	if err != nil {
@@ -148,8 +150,8 @@ func (l *localStack) init() error {
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
-		os.Stderr.Write(out.Bytes())
-		return errors.New("terraform init failed")
+		// Returned, not printed: maintenance-check must keep it out of public logs.
+		return fmt.Errorf("terraform init failed: %w\n%s", err, out.Bytes())
 	}
 	return nil
 }
@@ -177,7 +179,7 @@ func (l *localStack) plan() error {
 		return err
 	}
 	logf("Planning")
-	if err := l.logged("plan", "-input=false", "-out="+planFile); err != nil {
+	if err := runAttached(l.tf("plan", "-input=false", "-out="+planFile)); err != nil {
 		return err
 	}
 	meta, err := l.planMeta()
@@ -212,7 +214,7 @@ func (l *localStack) apply(yes bool) error {
 		return err
 	}
 	logf("Applying")
-	if err := l.logged("apply", "-input=false", planFile); err != nil {
+	if err := runAttached(l.tf("apply", "-input=false", planFile)); err != nil {
 		return err
 	}
 	l.clearPlan()
@@ -253,115 +255,6 @@ func (l *localStack) outputs() (map[string]tfOutput, error) {
 		return nil, fmt.Errorf("terraform output: %w", err)
 	}
 	return all, nil
-}
-
-// logged runs a plan or apply. In CI it prints a summary of the JSON stream
-// and saves the full output to the private runs bucket, so public logs never
-// show values.
-func (l *localStack) logged(action string, args ...string) error {
-	if !inCI() {
-		return runAttached(l.tf(append([]string{action}, args...)...))
-	}
-	cmd := l.tf(append([]string{action, "-json"}, args...)...)
-	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	var stream bytes.Buffer
-	sc := bufio.NewScanner(io.TeeReader(pipe, &stream))
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
-		if line := summaryLine(sc.Bytes()); line != "" {
-			fmt.Println(line)
-		}
-	}
-	io.Copy(io.Discard, pipe)
-	runErr := cmd.Wait()
-	l.saveRunLog(action, runErr, stream.Bytes())
-	return runErr
-}
-
-type tfEvent struct {
-	Type       string `json:"type"`
-	Message    string `json:"@message"`
-	Diagnostic struct {
-		Severity, Summary, Detail, Address string
-	} `json:"diagnostic"`
-	Outputs map[string]tfOutput `json:"outputs"`
-}
-
-func summaryLine(raw []byte) string {
-	var e tfEvent
-	if json.Unmarshal(raw, &e) != nil {
-		return ""
-	}
-	switch e.Type {
-	case "diagnostic":
-		s := e.Diagnostic.Severity + ": " + e.Diagnostic.Summary
-		if e.Diagnostic.Address != "" {
-			s += " (" + e.Diagnostic.Address + ")"
-		}
-		return s
-	case "planned_change", "resource_drift", "change_summary":
-		return e.Message
-	}
-	return ""
-}
-
-func (l *localStack) saveRunLog(action string, runErr error, stream []byte) {
-	rc := 0
-	var exitErr *exec.ExitError
-	if errors.As(runErr, &exitErr) {
-		rc = exitErr.ExitCode()
-	} else if runErr != nil {
-		rc = 1
-	}
-	var body bytes.Buffer
-	g := os.Getenv
-	fmt.Fprintf(&body, "Run:    %s/%s/actions/runs/%s (attempt %s)\n", g("GITHUB_SERVER_URL"), g("GITHUB_REPOSITORY"), g("GITHUB_RUN_ID"), g("GITHUB_RUN_ATTEMPT"))
-	fmt.Fprintf(&body, "Commit: %s\nAction: %s (exit %d)\n\n", g("GITHUB_SHA"), action, rc)
-	for _, raw := range bytes.Split(stream, []byte("\n")) {
-		var e tfEvent
-		if json.Unmarshal(raw, &e) != nil {
-			continue
-		}
-		fmt.Fprintln(&body, e.Message)
-		if e.Type == "diagnostic" && e.Diagnostic.Detail != "" {
-			fmt.Fprintln(&body, "  "+e.Diagnostic.Detail)
-		}
-		if e.Type == "outputs" {
-			b, _ := json.Marshal(publicOutputs(e.Outputs))
-			fmt.Fprintln(&body, string(b))
-		}
-	}
-	if action == "plan" && rc == 0 {
-		show, err := output(l.tf("show", "-no-color", planFile))
-		fmt.Fprintf(&body, "\n%s", show)
-		if err != nil {
-			warnf("The full %s output may be incomplete.", action)
-		}
-	}
-
-	tmp, err := os.CreateTemp("", "infra-run-*.txt")
-	if err != nil {
-		warnf("Could not save the full %s output: %v", action, err)
-		return
-	}
-	defer os.Remove(tmp.Name())
-	tmp.Write(body.Bytes())
-	tmp.Close()
-
-	object := fmt.Sprintf("%s/%s/%s-%s/%s.txt", l.s.Name, l.s.Cloud, or(g("GITHUB_RUN_ID"), "unknown"), or(g("GITHUB_RUN_ATTEMPT"), "1"), action)
-	if _, err := l.oci.out("os", "object", "put", "--namespace", l.namespace, "--bucket-name", runsBucket,
-		"--name", object, "--file", tmp.Name(), "--content-type", "text/plain; charset=utf-8", "--no-multipart", "--force"); err != nil {
-		warnf("Could not save the full %s output to bucket %s; only the summary above exists.", action, runsBucket)
-		return
-	}
-	infof("Full %s output (private): oci os object get --bucket-name %s --name %s --file -", action, runsBucket, object)
 }
 
 func printJSON(v any) error {

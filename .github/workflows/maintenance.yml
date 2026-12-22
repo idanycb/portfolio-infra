@@ -1,0 +1,88 @@
+# Weekly read-only look at what the laptop should do: drift, merged changes nobody applied, a newer node image.
+# The repo is public, so the logs and the issue name only the check. The detail comes from infra plan on the laptop.
+name: maintenance
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: maintenance
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: 1.17.3
+  OCI_CLI_VERSION: 3.98.0
+  NO_COLOR: "1"
+
+jobs:
+  check:
+    name: Check
+    if: github.repository == 'idanycb/portfolio-infra' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: maintenance
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write  # the OCI token exchange
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e  # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false  # an app build runs untrusted code and could poison a shared cache
+      - name: Check the Go modules against go.sum
+        run: go mod verify
+      - name: Install OCI CLI
+        run: pipx install "oci-cli==${OCI_CLI_VERSION}"
+      - name: OCI session from GitHub OIDC
+        uses: gtrevorrow/oci-token-exchange-action@e8b0200e63131e48bc425ea4abf99135201b1e40  # v2.0.0
+        with:
+          oidc_client_identifier: ${{ secrets.OCI_CLIENT_CREDENTIALS }}
+          domain_base_url: ${{ vars.OCI_DOMAIN_URL }}
+          oidc_audience: ${{ vars.OCI_AUDIENCE }}
+          res_type: ${{ vars.OCI_RES_TYPE }}
+          oci_tenancy: ${{ vars.OCI_TENANCY_OCID }}
+          oci_region: ${{ vars.OCI_REGION }}
+          oci_profile: TERRAFORM
+          rpst_exp: 60
+          retry_count: 3
+      - id: check
+        run: go run ./tooling/infra maintenance-check
+
+  report:
+    name: Report
+    needs: check
+    # Also when the check failed or was cancelled: a silent failure would look like a clean week.
+    if: always() && github.repository == 'idanycb/portfolio-infra' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false  # an app build runs untrusted code and could poison a shared cache
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MAINTENANCE_JOB_RESULT: ${{ needs.check.result }}
+          MAINTENANCE_RESULT: ${{ needs.check.outputs.result }}
+        run: go run ./tooling/infra maintenance-report

@@ -23,7 +23,6 @@ var commands []command
 func init() {
 	commands = []command{
 		{"stacks", "", "List the stacks (name/cloud)", cmdStacks},
-		{"local-only-stacks", "", "List the stacks CI must never plan or apply", cmdLocalOnlyStacks},
 		{"auth", "[-p PROFILE] [-r REGION]", "Check or refresh the OCI session, signing in if needed", cmdAuth},
 		{"fmt", "STACK", "Format the stack's Terraform files", cmdFmt},
 		{"validate", "STACK", "Check formatting and validate the stack (no cloud access)", cmdValidate},
@@ -32,6 +31,8 @@ func init() {
 		{"apply", "STACK [-y]", "Apply the saved plan if still current (asks first unless -y)", cmdApply},
 		{"output", "STACK", "Show the stack's public outputs", cmdOutput},
 		{"tf", "STACK ARGS...", "Run any terraform command on a local stack, e.g. tf network state list", cmdTF},
+		{"maintenance-check", "", "Read-only: check every CI-visible stack for drift and the node pool for a newer image; prints only which check found something", cmdMaintenanceCheck},
+		{"maintenance-report", "", "Keep one GitHub issue in step with the maintenance-check result (the maintenance workflow only)", cmdMaintenanceReport},
 		{"bootstrap", "[-y]", "Validate, plan and apply the bootstrap stack, then set up CI and rotate its credentials", cmdBootstrap},
 		{"setup-ci", "[-y]", "Create or verify the GitHub environment and sync the OCI variables", cmdSetupCI},
 		{"rotate-secret", "[-y]", "Create or rotate the OCI credentials CI signs in with", cmdRotateSecret},
@@ -121,6 +122,7 @@ type opts struct {
 	cloud, profile, region string
 	yes                    bool
 	key                    string // github-app-rotate
+	maintenance            bool   // set by maintenance-check, the only command that may open a stack in CI
 	args                   []string
 }
 

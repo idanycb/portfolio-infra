@@ -1,3 +1,5 @@
+# Validation only: no cloud credentials and no apply. The laptop plans and applies (infra plan / infra apply),
+# and maintenance.yml reports what it still has to do.
 name: terraform
 
 on:
@@ -5,68 +7,36 @@ on:
     paths: &paths
       - terraform/**
       - tooling/infra/**
+      - functions/**
       - go.mod
       - go.sum
       - .github/workflows/terraform.yml
   push:
     branches: [main]
     paths: *paths
-  workflow_dispatch:
-    inputs:
-      stack:
-        description: Stack to plan and apply (directory under terraform/stacks/oci, e.g. network)
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 env:
   TF_VERSION: 1.17.3
-  OCI_CLI_VERSION: 3.98.0
   NO_COLOR: "1"
 
 jobs:
   stacks:
     name: Find stacks
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read  # to tell a merged PR from a direct push
+    timeout-minutes: 5
     outputs:
       all: ${{ steps.find.outputs.all }}
-      deploy: ${{ steps.find.outputs.deploy }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false  # an app build runs untrusted code and could poison a shared cache
+          persist-credentials: false
       - id: find
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-          GH_TOKEN: ${{ github.token }}
-          INPUT_STACK: ${{ inputs.stack }}
         run: |
           shopt -s nullglob dotglob
-          # Only pull requests drive CI. A push to main runs only when it is the merge of a PR into main;
-          # a direct push (an operator applying locally) runs nothing. Merges still run as push events,
-          # because the OCI federation trusts only refs/heads/main.
-          if [[ "$EVENT" == push ]]; then
-            merged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-              --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | length')"
-            if [[ "$merged" == 0 ]]; then
-              echo "::notice::Direct push to main, not a merged pull request: nothing to validate or deploy."
-              echo "all=[]" >> "$GITHUB_OUTPUT"
-              echo "deploy=[]" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          all=()
-          deploy=()
+          all=(bootstrap)
           for dir in terraform/stacks/oci/*/; do
             files=("$dir"*.tf)
             (( ${#files[@]} )) || continue
@@ -76,117 +46,65 @@ jobs:
               { echo "::error::Invalid stack directory name. Use lowercase letters, digits, underscores or hyphens."; exit 1; }
             all+=("$stack")
           done
-          case "$EVENT" in
-            workflow_dispatch)
-              for stack in "${all[@]}"; do
-                if [[ "$INPUT_STACK" == "$stack" ]]; then
-                  deploy=("$stack")
-                  break
-                fi
-              done
-              (( ${#deploy[@]} )) ||
-                { echo "::error::Unknown stack. Available: ${all[*]:-none}"; exit 1; } ;;
-            push)
-              if [[ "$BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-                deploy=("${all[@]}")   # unknown base: treat everything as changed
-              else
-                changed="$(git diff --name-only "$BEFORE" "$GITHUB_SHA")"
-                if grep -q '^terraform/modules/oci/' <<<"$changed"; then
-                  deploy=("${all[@]}")   # shared module changed: any stack may use it
-                else
-                  for s in "${all[@]}"; do
-                    grep -q "^terraform/stacks/oci/$s/" <<<"$changed" && deploy+=("$s")
-                  done
-                fi
-              fi ;;
-          esac
-          # Stacks that hold or create the credentials CI depends on. CI cannot even read their state.
-          local_only=" $(go run ./tooling/infra local-only-stacks | tr '\n' ' ') "
-          kept=()
-          for s in "${deploy[@]}"; do
-            if [[ "$local_only" == *" $s "* ]]; then
-              echo "::notice::Skipping $s: apply it locally with infra plan/apply $s."
-            else
-              kept+=("$s")
-            fi
-          done
-          deploy=("${kept[@]}")
-          to_json() { printf '%s\n' "$@" | jq -Rnc '[inputs | select(length > 0)]'; }
-          echo "all=$(to_json "${all[@]}")" >> "$GITHUB_OUTPUT"
-          echo "deploy=$(to_json "${deploy[@]}")" >> "$GITHUB_OUTPUT"
-          echo "Stacks: ${all[*]:-none}. To deploy: ${deploy[*]:-none}."
+          echo "all=$(printf '%s\n' "${all[@]}" | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+          echo "Stacks: ${all[*]}"
 
   validate:
     name: Validate ${{ matrix.stack }}
     needs: stacks
-    if: needs.stacks.outputs.all != '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         stack: ${{ fromJSON(needs.stacks.outputs.all) }}
+    env:
+      STACK: ${{ matrix.stack }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: hashicorp/setup-terraform@v4.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e  # v4.0.1
         with:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
-      - uses: actions/setup-go@v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           cache: false  # an app build runs untrusted code and could poison a shared cache
-      - env:
-          STACK: ${{ matrix.stack }}
-        run: go run ./tooling/infra validate "$STACK"
+      - run: go run ./tooling/infra validate "$STACK"
+      - name: Run the mocked tests
+        run: |
+          dir="terraform/stacks/oci/$STACK"
+          [[ "$STACK" != bootstrap ]] || dir=terraform/bootstrap/oci
+          if [[ -d "$dir/tests" ]]; then
+            terraform -chdir="$dir" test
+          else
+            echo "$STACK has no tests."
+          fi
 
-  deploy:
-    name: Deploy ${{ matrix.stack }}
-    needs: [stacks, validate]
-    if: github.event_name != 'pull_request' && needs.stacks.outputs.deploy != '[]'
+  go:
+    name: Go
     runs-on: ubuntu-latest
-    environment: production
-    permissions:
-      contents: read
-      id-token: write
-    strategy:
-      max-parallel: 1
-      fail-fast: true
-      matrix:
-        stack: ${{ fromJSON(needs.stacks.outputs.deploy) }}
-    concurrency:
-      group: terraform-${{ matrix.stack }}
-      cancel-in-progress: false
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: hashicorp/setup-terraform@v4.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
-      - uses: actions/setup-go@v7.1.0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           cache: false  # an app build runs untrusted code and could poison a shared cache
-      - name: Check the Go modules against go.sum
-        run: go mod verify
-      - name: Install OCI CLI
-        run: pipx install "oci-cli==${OCI_CLI_VERSION}"
-      - name: OCI session from GitHub OIDC
-        uses: gtrevorrow/oci-token-exchange-action@e8b0200e63131e48bc425ea4abf99135201b1e40 # v2.0.0
-        with:
-          oidc_client_identifier: ${{ secrets.OCI_CLIENT_CREDENTIALS }}
-          domain_base_url: ${{ vars.OCI_DOMAIN_URL }}
-          oidc_audience: ${{ vars.OCI_AUDIENCE }}
-          res_type: ${{ vars.OCI_RES_TYPE }}
-          oci_tenancy: ${{ vars.OCI_TENANCY_OCID }}
-          oci_region: ${{ vars.OCI_REGION }}
-          oci_profile: TERRAFORM
-          rpst_exp: 120
-          retry_count: 3
-      - name: Plan
-        env:
-          STACK: ${{ matrix.stack }}
-        run: go run ./tooling/infra plan "$STACK"
-      - name: Apply
-        env:
-          STACK: ${{ matrix.stack }}
-        run: go run ./tooling/infra apply "$STACK" -y
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l tooling functions)"
+          [[ -z "$unformatted" ]] || { echo "Run gofmt -w on:"; echo "$unformatted"; exit 1; }
+      - name: Vet and test the CLI
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Vet and test the functions
+        working-directory: functions
+        run: |
+          go vet ./...
+          go test ./...

@@ -13,13 +13,11 @@ const (
 	tfRoot           = "terraform"
 	stateBucket      = "tf-state"
 	localStateBucket = "tf-state-local"
-	runsBucket       = "ci-runs"
 	ormTFVersion     = "1.5.x"
 )
 
-// localOnlyStacks are applied from the laptop only: they hold or create the
-// credentials CI depends on. Their state lives in a bucket CI cannot read, and
-// CI never plans them (the workflow reads this list via local-only-stacks).
+// localOnlyStacks hold or create credentials CI must not reach. Their state
+// lives in a bucket CI cannot read, and the maintenance check skips them.
 var localOnlyStacks = []string{"tunnel-token"}
 
 // Stack is one Terraform root module: terraform/bootstrap/<cloud> or terraform/stacks/<cloud>/<name>.
@@ -111,16 +109,6 @@ func cmdStacks(o opts) error {
 	}
 	for _, k := range stackKeys() {
 		fmt.Println(k)
-	}
-	return nil
-}
-
-func cmdLocalOnlyStacks(o opts) error {
-	if err := noArgs(o); err != nil {
-		return err
-	}
-	for _, s := range localOnlyStacks {
-		fmt.Println(s)
 	}
 	return nil
 }
