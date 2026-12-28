@@ -1,0 +1,152 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: findoc
+  namespace: findoc
+spec:
+  parentRefs:
+    - name: edge
+      namespace: envoy-gateway-system
+      sectionName: findoc
+  hostnames:
+    - findoc-api.danycb.com
+  rules:
+    - name: short
+      matches:
+        - method: POST
+          path:
+            type: Exact
+            value: /api/v1/auth/demo
+        - method: GET
+          path:
+            type: Exact
+            value: /api/v1/documents
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/v1/documents/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}
+        - method: DELETE
+          path:
+            type: RegularExpression
+            value: /api/v1/documents/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/v1/documents/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/analyze
+      timeouts:
+        request: 30s
+      filters: &filters
+        - &cors
+          type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Access-Control-Allow-Origin
+                value: https://findoc.danycb.com
+              - name: Access-Control-Expose-Headers
+                value: Retry-After, Content-Disposition
+      backendRefs: &backend
+        - name: findoc-backend
+          port: 8080
+    - name: slow
+      matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/v1/documents/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/file
+        - method: GET
+          path:
+            type: Exact
+            value: /api/v1/edgar/companies
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/v1/edgar/companies/[0-9]{1,10}/filings
+        - method: POST
+          path:
+            type: Exact
+            value: /api/v1/edgar/filings/import
+      timeouts:
+        request: 120s
+      filters: *filters
+      backendRefs: *backend
+    - name: chat
+      matches:
+        - method: POST
+          path:
+            type: Exact
+            value: /api/v1/chat
+      timeouts:
+        request: 300s
+      filters: *filters
+      backendRefs: *backend
+    - name: upload
+      matches:
+        - method: POST
+          path:
+            type: Exact
+            value: /api/v1/documents
+      timeouts:
+        request: 120s
+      filters: *filters
+      backendRefs: *backend
+    - name: upload-too-large
+      matches:
+        - method: POST
+          path:
+            type: Exact
+            value: /api/v1/documents
+          headers:
+            - name: Content-Length
+              type: RegularExpression
+              value: "[7-9][0-9]{6}|[0-9]{8,}"
+      filters:
+        - *cors
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: too-large
+    - name: preflight
+      matches:
+        - method: OPTIONS
+          path:
+            type: PathPrefix
+            value: /api/v1
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: preflight
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: preflight
+  namespace: findoc
+spec:
+  directResponse:
+    statusCode: 204
+    header:
+      set:
+        - name: Access-Control-Allow-Origin
+          value: https://findoc.danycb.com
+        - name: Access-Control-Allow-Methods
+          value: GET, POST, DELETE
+        - name: Access-Control-Allow-Headers
+          value: Authorization, Content-Type, Accept
+        - name: Access-Control-Max-Age
+          value: "7200"
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: too-large
+  namespace: findoc
+spec:
+  directResponse:
+    statusCode: 413
+    contentType: application/json
+    body:
+      type: Inline
+      inline: '{"error":"The file is too large."}'

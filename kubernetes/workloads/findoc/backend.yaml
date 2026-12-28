@@ -1,0 +1,105 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: findoc-backend
+  namespace: findoc
+  labels:
+    app.kubernetes.io/name: findoc-backend
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 900
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: findoc-backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: findoc-backend
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 300
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backend
+          image: ghcr.io/idanycb/findoc-rag-backend
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: demo
+            - name: LIMIT_VISITOR_HEADER
+              value: CF-Connecting-IP
+            - name: CHAT_COUNTRY_HEADER
+              value: CF-IPCountry
+            - name: TURNSTILE_HOSTNAME
+              value: findoc.danycb.com
+            - name: DOCLING_URL
+              value: http://docling-serve:5001
+            - name: EDGAR_SERVICE_URL
+              value: http://edgar-service:8100
+            - name: UPLOAD_MAX_REQUEST_SIZE
+              value: 6MB
+            - name: SHUTDOWN_PHASE_TIMEOUT
+              value: 250s
+          envFrom:
+            - secretRef:
+                name: findoc-backend
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /api/v1/onboarding/status
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1536Mi
+            limits:
+              memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: findoc-backend
+  namespace: findoc
+  labels:
+    app.kubernetes.io/name: findoc-backend
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: findoc-backend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

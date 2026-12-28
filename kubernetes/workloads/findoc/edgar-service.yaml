@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: edgar-service
+  namespace: findoc
+  labels:
+    app.kubernetes.io/name: edgar-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: edgar-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: edgar-service
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: edgar-service
+          image: ghcr.io/idanycb/findoc-rag-edgar-service
+          env:
+            - name: EDGAR_IDENTITY
+              valueFrom:
+                secretKeyRef:
+                  name: edgar-service
+                  key: EDGAR_IDENTITY
+          ports:
+            - name: http
+              containerPort: 8100
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: edgar-service
+  namespace: findoc
+  labels:
+    app.kubernetes.io/name: edgar-service
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: edgar-service
+  ports:
+    - name: http
+      port: 8100
+      targetPort: http

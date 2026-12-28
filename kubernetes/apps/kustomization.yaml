@@ -12,3 +12,5 @@ resources:
   - cloudflared.yaml
   - alloy.yaml
   - echo.yaml
+  # - findoc-secrets.yaml
+  # - findoc.yaml

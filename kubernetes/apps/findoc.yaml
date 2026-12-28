@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: findoc
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  project: workloads
+  source:
+    repoURL: https://github.com/idanycb/portfolio-infra
+    targetRevision: main
+    path: kubernetes/workloads/findoc
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: findoc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 3m

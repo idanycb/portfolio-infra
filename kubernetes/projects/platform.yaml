@@ -1,4 +1,5 @@
-# Platform apps: Argo CD itself, Calico, Envoy Gateway, External Secrets, cloudflared and Alloy.
+# Platform apps: Argo CD itself, Calico, Envoy Gateway, External Secrets, cloudflared, Alloy and
+# the secrets of workloads.
 # Sources are this repo and the exact chart repositories kubernetes/apps uses. Destinations are the namespaces
 # those apps render into. The cluster-scoped kinds are what their rendered manifests contain today (`infra
 # k8s-validate` fails when an Application needs more); Namespace is for CreateNamespace. No platform app may
@@ -26,6 +27,8 @@ spec:
       namespace: envoy-gateway-system
     - server: https://kubernetes.default.svc
       namespace: external-secrets
+    - server: https://kubernetes.default.svc
+      namespace: findoc
     - server: https://kubernetes.default.svc
       namespace: kube-system
     - server: https://kubernetes.default.svc

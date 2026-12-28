@@ -164,6 +164,8 @@
       matchUpdateTypes: ["major"],
       prBodyNotes: ["Renovate drops the lower bound of a `>= x, < y` range here: put it back before merging."],
     },
+    { matchPackageNames: ["ghcr.io/idanycb/**"], enabled: false },
+    { matchPackageNames: ["quay.io/docling-project/**"], enabled: false },
     // Argo CD sources that follow this repo's main branch.
     { matchManagers: ["argocd"], matchCurrentValue: "main", enabled: false },
     // Pinning a digest changes no version, so there is nothing to wait for.

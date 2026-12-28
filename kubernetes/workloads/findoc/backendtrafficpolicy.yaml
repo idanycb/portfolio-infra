@@ -1,0 +1,68 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: requests
+  namespace: findoc
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: findoc
+  requestBuffer:
+    limit: 64Ki
+  timeout:
+    http:
+      streamIdleTimeout: 120s
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - clientSelectors:
+            - headers:
+                - name: CF-Connecting-IP
+                  type: Distinct
+          limit:
+            requests: 120
+            unit: Minute
+        - clientSelectors:
+            - sourceCIDR:
+                value: 0.0.0.0/0
+          limit:
+            requests: 50
+            unit: Second
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: uploads
+  namespace: findoc
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: findoc
+      sectionName: upload
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: findoc
+      sectionName: upload-too-large
+  timeout:
+    http:
+      streamIdleTimeout: 120s
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - clientSelectors:
+            - headers:
+                - name: CF-Connecting-IP
+                  type: Distinct
+          limit:
+            requests: 20
+            unit: Minute
+        - clientSelectors:
+            - sourceCIDR:
+                value: 0.0.0.0/0
+          limit:
+            requests: 5
+            unit: Second

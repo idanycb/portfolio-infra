@@ -21,3 +21,15 @@ spec:
               kubernetes.io/metadata.name: echo
         kinds:
           - kind: HTTPRoute
+    - name: findoc
+      port: 80
+      protocol: HTTP
+      hostname: findoc-api.danycb.com
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: findoc
+        kinds:
+          - kind: HTTPRoute

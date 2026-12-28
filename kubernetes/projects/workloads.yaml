@@ -22,6 +22,8 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: echo
     - server: https://kubernetes.default.svc
+      namespace: findoc
+    - server: https://kubernetes.default.svc
       namespace: dev-*
   clusterResourceWhitelist:
     - group: ""
