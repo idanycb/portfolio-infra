@@ -129,6 +129,40 @@ func TestWranglerCheckRejectsWhatTheGoCommandOwns(t *testing.T) {
 	}
 }
 
+func TestAppPackTakesTheAppsFolderFromTheCatalog(t *testing.T) {
+	files := map[string]string{"package.json": "the repo's own, never packed", "out/x": "never packed"}
+	for name, body := range goodApp() {
+		files["frontend/"+name] = body
+	}
+	repo := appDir(t, files)
+	whole := filepath.Join(t.TempDir(), "root.tar.gz")
+	if _, err := packApp(siteCatalogApp(t), filepath.Join(repo, "frontend"), whole); err != nil {
+		t.Fatal(err)
+	}
+	appFiles(t, map[string]string{"site.yaml": strings.Replace(testApp, "worker: site", "worker: site\npath: frontend", 1)})
+	out := filepath.Join(t.TempDir(), "app.tar.gz")
+	if err := cmdAppPack(opts{args: []string{"site", repo, out}}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.ReadFile(whole)
+	b, _ := os.ReadFile(out)
+	if len(a) == 0 || string(a) != string(b) {
+		t.Errorf("the tarball is not the one of the app's folder: %v", tarNames(t, out))
+	}
+
+	linked := t.TempDir()
+	if err := os.Symlink(filepath.Join(repo, "frontend"), filepath.Join(linked, "frontend")); err != nil {
+		t.Fatal(err)
+	}
+	out2 := filepath.Join(t.TempDir(), "app.tar.gz")
+	if err := cmdAppPack(opts{args: []string{"site", linked, out2}}); err == nil || !strings.Contains(err.Error(), "not a real folder") {
+		t.Errorf("symlink: err = %v", err)
+	}
+	if _, err := os.Stat(out2); err == nil {
+		t.Error("a tarball was written despite the failure")
+	}
+}
+
 func tarNames(t *testing.T, file string) []string {
 	t.Helper()
 	f, err := os.Open(file)
@@ -251,5 +285,47 @@ func TestCheckArtifactTree(t *testing.T) {
 	}
 	if err := checkArtifactTree(dir); err == nil || !strings.Contains(err.Error(), "out/link is a symlink") {
 		t.Errorf("symlink: err = %v", err)
+	}
+}
+
+const assetsWrangler = `{
+  "name": "site",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": { "directory": "./out", "not_found_handling": "404-page" },
+}`
+
+func TestAnAssetsOnlyAppHasNoMain(t *testing.T) {
+	only := siteCatalogApp(t)
+	only.AssetsOnly = true
+	dir := appDir(t, map[string]string{"wrangler.jsonc": assetsWrangler, "package.json": "{}", "pnpm-lock.yaml": "x",
+		"out/index.html": "<html>", "out/404.html": "<html>", "src/app.tsx": "never packed", "worker/index.ts": "never packed"})
+	if main, err := checkWrangler(only, dir); err != nil || main != "" {
+		t.Fatalf("main = %q, err = %v", main, err)
+	}
+	out := filepath.Join(t.TempDir(), "app.tar.gz")
+	n, err := packApp(only, dir, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"out/404.html", "out/index.html", "package.json", "pnpm-lock.yaml", "wrangler.jsonc"}
+	if got := tarNames(t, out); n != len(want) || !slices.Equal(got, want) {
+		t.Errorf("packed %d: %v", n, got)
+	}
+
+	if _, err := checkWrangler(siteCatalogApp(t), dir); err == nil || !strings.Contains(err.Error(), `"main" must name the Worker source`) {
+		t.Errorf("no main: err = %v", err)
+	}
+	for line, want := range map[string]string{
+		`"main": "worker/index.ts",`: `"main" must not be set`,
+		`"main": "",`:                `"main" must not be set`,
+		`"main": null,`:              `"main" must be a string`,
+		`"Main": "worker/index.ts",`: `"Main" is not "main"`,
+	} {
+		files := map[string]string{"wrangler.jsonc": strings.Replace(assetsWrangler, `"workers_dev": false,`, line+` "workers_dev": false,`, 1), "worker/index.ts": "x"}
+		if _, err := checkWrangler(only, appDir(t, files)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", line, err, want)
+		}
 	}
 }

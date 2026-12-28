@@ -7,7 +7,7 @@ import (
 
 // infra app-resolve APP: what the central workflow's validate job learns from the catalog.
 // The workflow trusts these values and nothing the dispatch carried except the app name,
-// so every one is checked here: the repo and worker by pattern, the kind and template against fixed lists.
+// so every one is checked here: the repo, worker and path by pattern, the kind and template against fixed lists.
 
 // resolveApp loads the catalog and finds the app. It is offline.
 func resolveApp(name string) (app, error) {
@@ -37,6 +37,6 @@ func cmdAppResolve(o opts) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("repo=%s\nworker=%s\nkind=%s\ntemplate=%s\n", a.Repo, a.Worker, a.Kind, a.Build.Template)
+	fmt.Printf("repo=%s\nworker=%s\nkind=%s\ntemplate=%s\npath=%s\n", a.Repo, a.Worker, a.Kind, a.Build.Template, a.Path)
 	return nil
 }

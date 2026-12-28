@@ -65,6 +65,7 @@ type fakeAccount struct {
 	rules      []map[string]any // the redirect ruleset; nil means none exists yet
 	rulePuts   []string
 	tokens     []*fakeTok
+	tunnels    []cfTunnel
 	secrets    map[string]string
 	tempGone   bool
 	grantsNone bool // minted tokens grant nothing, like a name-keyed one
@@ -196,13 +197,16 @@ func (a *fakeAccount) routes() {
 	f.handle("POST /zones/zone1/dns_records", func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		json.NewDecoder(r.Body).Decode(&b)
-		if b["type"] != "AAAA" || b["content"] != "100::" || b["proxied"] != true || b["comment"] != "redirect, managed by infra app-add" {
+		redirected := b["type"] == "AAAA" && b["content"] == "100::" && b["comment"] == "redirect, managed by infra app-add"
+		api := b["type"] == "CNAME" && b["content"] == "tun-1.cfargotunnel.com" && b["comment"] == "API behind the tunnel, managed by infra app-add"
+		if b["proxied"] != true || !redirected && !api {
 			a.t.Errorf("record body = %v", b)
 		}
 		a.recPosts++
-		a.records = append(a.records, liveRecord{fmt.Sprintf("rec%d", a.recPosts), dnsRecord{"AAAA", b["name"].(string), "100::", true}})
+		a.records = append(a.records, liveRecord{fmt.Sprintf("rec%d", a.recPosts), dnsRecord{b["type"].(string), b["name"].(string), b["content"].(string), true}})
 		f.reply(w, b)
 	})
+	f.handle("GET "+acct+"/cfd_tunnel", func(w http.ResponseWriter, r *http.Request) { f.reply(w, a.tunnels) })
 	f.handle("GET "+redirectPath, func(w http.ResponseWriter, r *http.Request) {
 		if a.rules == nil {
 			f.fail(w, 404, 10003, "could not find entrypoint ruleset")
@@ -596,6 +600,9 @@ func TestAppAddAsksForZonePermissionsOnlyWhenTheAppHasHostnames(t *testing.T) {
 	if got := names(app{Domains: []string{"x.example.com"}}); strings.Contains(got, "Redirects") || !strings.Contains(got, "Workers Routes Write") {
 		t.Errorf("domains only = %s", got)
 	}
+	if got := names(app{APIHostname: "api.example.com"}); got != "Account API Tokens Write, Workers Admin, DNS Write, Cloudflare Tunnel Read" {
+		t.Errorf("API hostname only = %s", got)
+	}
 	if got := names(app{}); got != "Account API Tokens Write, Workers Admin" {
 		t.Errorf("no hostnames = %s", got)
 	}
@@ -668,5 +675,151 @@ func TestWorkerSecretsRefusesInCI(t *testing.T) {
 	t.Setenv("CI", "true")
 	if err := cmdWorkerSecrets(opts{args: []string{"list", "site"}}); err == nil || !strings.Contains(err.Error(), "CI") || a.f.callList() != "" {
 		t.Errorf("err = %v, calls:\n%s", err, a.f.callList())
+	}
+}
+
+func (a *fakeAccount) use(yaml string) {
+	a.t.Helper()
+	os.WriteFile(appsDir+"/site.yaml", []byte(yaml), 0o644)
+	cat, err := loadCatalog("example.com")
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	a.f.grant(appAddNeeds(cat["site"]))
+}
+
+const apiApp = siteApp + "api_hostname: api.example.com\n"
+
+func (a *fakeAccount) recordsAt(host string) (out []dnsRecord) {
+	for _, r := range a.records {
+		if r.Name == host {
+			out = append(out, r.dnsRecord)
+		}
+	}
+	return
+}
+
+func TestAppAddCreatesTheAPIRecordOnce(t *testing.T) {
+	a := newAppEnv(t)
+	answers(t)
+	a.tunnels = []cfTunnel{{ID: "tun-1", Name: "portfolio"}}
+	a.use(apiApp)
+	stdout, stderr, err := a.run("site")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	want := dnsRecord{"CNAME", "api.example.com", "tun-1.cfargotunnel.com", true}
+	if got := a.recordsAt("api.example.com"); len(got) != 1 || got[0] != want {
+		t.Errorf("records = %+v", got)
+	}
+	if !strings.Contains(stdout, "API:          api.example.com (CNAME to the tunnel)") {
+		t.Errorf("summary:\n%s", stdout)
+	}
+	posts := a.recPosts
+	_, stderr, err = a.run("site")
+	if err != nil || a.recPosts != posts || !strings.Contains(stderr, "api.example.com already points to the tunnel") {
+		t.Errorf("rerun: err = %v, posts %d then %d\n%s", err, posts, a.recPosts, stderr)
+	}
+}
+
+func TestAppAddNeedsNoOtherHostnameForTheAPIRecord(t *testing.T) {
+	a := newAppEnv(t)
+	answers(t)
+	a.tunnels = []cfTunnel{{ID: "tun-1", Name: "portfolio"}}
+	a.use("name: site\nkind: workers-static\nrepo: owner/Site\nworker: site\napi_hostname: api.example.com\nbuild:\n  template: next-static\n")
+	if _, stderr, err := a.run("site"); err != nil || a.recPosts != 1 || a.attached != 0 {
+		t.Errorf("err = %v, posts %d, attached %d\n%s", err, a.recPosts, a.attached, stderr)
+	}
+}
+
+func TestAppAddLeavesAnotherRecordAtTheAPIHostnameAlone(t *testing.T) {
+	for name, have := range map[string]dnsRecord{
+		"another target": {"CNAME", "api.example.com", "tun-9.cfargotunnel.com", true},
+		"not proxied":    {"CNAME", "api.example.com", "tun-1.cfargotunnel.com", false},
+		"an address":     {"A", "API.example.com", "192.0.2.1", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAppEnv(t)
+			answers(t)
+			a.tunnels = []cfTunnel{{ID: "tun-1", Name: "portfolio"}}
+			a.use(apiApp)
+			a.records = []liveRecord{{"x1", have}}
+			_, _, err := a.run("site")
+			if err == nil || !strings.Contains(err.Error(), "Nothing was changed there") || !strings.Contains(err.Error(), have.Content) {
+				t.Fatalf("err = %v", err)
+			}
+			if got := a.recordsAt(have.Name); len(got) != 1 || got[0] != have || len(a.tokens) != 0 || !a.tempGone {
+				t.Errorf("records %+v, tokens %d, temp revoked %v", got, len(a.tokens), a.tempGone)
+			}
+			for _, call := range strings.Split(a.f.callList(), "\n") {
+				if strings.Contains(call, "/dns_records/") {
+					t.Errorf("touched an existing record: %s", call)
+				}
+			}
+		})
+	}
+}
+
+func TestAppAddNeedsTheTunnelForTheAPIRecord(t *testing.T) {
+	a := newAppEnv(t)
+	answers(t)
+	a.use(apiApp)
+	_, _, err := a.run("site")
+	if err == nil || !strings.Contains(err.Error(), "infra cloudflare-apply") || len(a.recordsAt("api.example.com")) != 0 || len(a.tokens) != 0 {
+		t.Errorf("err = %v, records %+v", err, a.records)
+	}
+}
+
+func TestAppAddStopsBeforeAnyChangeWithoutTunnelRead(t *testing.T) {
+	a := newAppEnv(t)
+	answers(t)
+	a.use(siteApp)
+	os.WriteFile(appsDir+"/site.yaml", []byte(apiApp), 0o644)
+	_, _, err := a.run("site")
+	if err == nil || !strings.Contains(err.Error(), "Cloudflare Tunnel Read") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, call := range strings.Split(a.f.callList(), "\n") {
+		if !strings.HasPrefix(call, "GET ") {
+			t.Errorf("changed something: %s", call)
+		}
+	}
+}
+
+func TestAppAddOnboardsAnAssetsOnlyApp(t *testing.T) {
+	a := newAppEnv(t)
+	asked := answers(t, "API_KEY", "never-asked")
+	a.tunnels = []cfTunnel{{ID: "tun-1", Name: "portfolio"}}
+	a.use(apiApp + "assets_only: true\n")
+	for range 2 {
+		stdout, stderr, err := a.run("site")
+		if err != nil {
+			t.Fatalf("%v\n%s", err, stderr)
+		}
+		if !strings.Contains(stdout, "Secrets:      none") || !strings.Contains(stderr, "assets only") {
+			t.Errorf("output:\n%s\n%s", stdout, stderr)
+		}
+		noMinted(t, a, stdout, stderr)
+	}
+	if len(*asked) != 0 || a.f.called("GET "+acct+"/workers/scripts/site/secrets") || a.f.called("PUT "+acct+"/workers/scripts/site/secrets") {
+		t.Errorf("secrets were touched: prompts %v\n%s", *asked, a.f.callList())
+	}
+	if a.uploads != 1 || a.attached != 1 || len(a.live()) != 1 || a.ghCalls() == "" {
+		t.Errorf("uploads %d, attached %d, live %v", a.uploads, a.attached, a.live())
+	}
+}
+
+func TestWorkerSecretsRefusesAnAssetsOnlyAppWithoutAskingForAToken(t *testing.T) {
+	a := newAppEnv(t)
+	a.use(siteApp + "assets_only: true\n")
+	in := strings.NewReader(testToken)
+	setVar(t, &tokenInput, io.Reader(in))
+	for _, args := range [][]string{{"list", "site"}, {"set", "site", "KEY"}, {"delete", "site", "KEY"}} {
+		if err := cmdWorkerSecrets(opts{args: args}); err == nil || !strings.Contains(err.Error(), "assets only") {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	if in.Len() != len(testToken) || a.f.callList() != "" {
+		t.Errorf("asked for a token or called out:\n%s", a.f.callList())
 	}
 }

@@ -5,7 +5,7 @@ description: >-
   site to out/. Node 24 and the pnpm version in package.json's packageManager field.
 inputs:
   path:
-    description: Directory of the app repo checkout, relative to the workspace.
+    description: Directory of the app (its folder in the repo checkout), relative to the workspace.
     required: true
 
 runs:

@@ -19,8 +19,8 @@ import (
 
 // The Worker artifact contract between an app repo and the central workflow.
 //
-// The app repo root holds wrangler.jsonc with the catalog's Worker name, a `main` Worker source,
-// assets.directory "./out", workers_dev false, and no route, routes or build. The Go command owns
+// The app's folder (the repo root, or `path` in the catalog) holds wrangler.jsonc with the catalog's Worker name, a `main` Worker source
+// (none if the catalog says assets_only), assets.directory "./out", workers_dev false, and no route, routes or build. The Go command owns
 // domains (infra app-add), and a `build.command` would run app code next to the deploy token.
 // The build job packs only what `wrangler deploy` needs and the deploy job checks the same rules
 // again after it unpacks, because the tarball crossed a job boundary.
@@ -161,11 +161,11 @@ func caseVariants(m map[string]json.RawMessage, prefix string, want []string) []
 	return out
 }
 
-// checkWrangler reads dir/wrangler.jsonc and returns its cleaned `main` path.
+// checkWrangler reads dir/wrangler.jsonc and returns its cleaned `main` path, "" for an assets-only app.
 func checkWrangler(a app, dir string) (main string, err error) {
 	raw, err := os.ReadFile(filepath.Join(dir, wranglerFile))
 	if err != nil {
-		return "", fmt.Errorf("the app repo needs a %s at its root: %w", wranglerFile, err)
+		return "", fmt.Errorf("the app needs a %s in its folder: %w", wranglerFile, err)
 	}
 	clean := jsoncToJSON(raw)
 	var keys map[string]json.RawMessage
@@ -213,6 +213,11 @@ func checkWrangler(a app, dir string) (main string, err error) {
 	}
 	main = path.Clean(mainName)
 	switch {
+	case a.AssetsOnly:
+		if _, set := keys["main"]; set {
+			problems = append(problems, fmt.Sprintf(`"main" must not be set: %s/%s.yaml says assets_only, so no Worker code is deployed`, appsDir, a.Name))
+		}
+		main = ""
 	case mainName == "":
 		problems = append(problems, `"main" must name the Worker source`)
 	case path.IsAbs(main) || main == ".." || strings.HasPrefix(main, "../"):
@@ -281,7 +286,11 @@ func cmdAppPack(o opts) error {
 	if err != nil {
 		return err
 	}
-	files, err := packApp(a, o.args[1], o.args[2])
+	dir, err := a.dirIn(o.args[1])
+	if err != nil {
+		return err
+	}
+	files, err := packApp(a, dir, o.args[2])
 	if err != nil {
 		return err
 	}
@@ -289,18 +298,22 @@ func cmdAppPack(o opts) error {
 	return nil
 }
 
-// packApp writes the artifact tarball and returns how many files it holds. It holds, and only holds:
+// packApp writes the artifact tarball of the app in folder dir and returns how many files it holds. It holds, and only holds:
 //
 //	wrangler.jsonc, package.json, the lockfile (any of lockfiles), out/, and the Worker source
 //
-// The Worker source is the top-level entry of wrangler.jsonc's `main` (src/ for src/worker.ts, or the file itself).
+// The Worker source is the top-level entry of wrangler.jsonc's `main` (src/ for src/worker.ts, or the file itself);
+// an assets-only app has none.
 // The deploy job installs no dependencies, so a Worker that imports packages must vendor them under that entry.
 func packApp(a app, dir, outFile string) (int, error) {
 	main, err := checkWrangler(a, dir)
 	if err != nil {
 		return 0, err
 	}
-	roots := []string{wranglerFile, "package.json", "out", strings.SplitN(main, "/", 2)[0]}
+	roots := []string{wranglerFile, "package.json", "out"}
+	if main != "" {
+		roots = append(roots, strings.SplitN(main, "/", 2)[0])
+	}
 	for _, l := range lockfiles {
 		if _, err := os.Lstat(filepath.Join(dir, l)); err == nil {
 			roots = append(roots, l)

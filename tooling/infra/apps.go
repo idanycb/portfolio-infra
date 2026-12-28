@@ -43,13 +43,16 @@ type buildSpec struct {
 
 // app is one catalog entry.
 type app struct {
-	Name      string     `yaml:"name"`
-	Kind      appKind    `yaml:"kind"`
-	Repo      string     `yaml:"repo"`   // owner/name of the app's own repository
-	Worker    string     `yaml:"worker"` // the Workers script name
-	Domains   []string   `yaml:"domains"`
-	Redirects []redirect `yaml:"redirects"`
-	Build     buildSpec  `yaml:"build"`
+	Name        string     `yaml:"name"`
+	Kind        appKind    `yaml:"kind"`
+	Repo        string     `yaml:"repo"` // owner/name of the app's own repository
+	Path        string     `yaml:"path"`
+	Worker      string     `yaml:"worker"` // the Workers script name
+	Domains     []string   `yaml:"domains"`
+	Redirects   []redirect `yaml:"redirects"`
+	Build       buildSpec  `yaml:"build"`
+	APIHostname string     `yaml:"api_hostname"`
+	AssetsOnly  bool       `yaml:"assets_only"`
 }
 
 var (
@@ -57,6 +60,7 @@ var (
 	workerPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	hostnamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+	appPathPattern  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$`)
 )
 
 // parseApp decodes one catalog file and checks it against the zone it must live in.
@@ -89,6 +93,9 @@ func (a app) validate(file, zone string) error {
 	}
 	if !repoPattern.MatchString(a.Repo) {
 		return fmt.Errorf("repo %q must be owner/name", a.Repo)
+	}
+	if a.Path != "" && (!appPathPattern.MatchString(a.Path) || forbiddenSegment(a.Path) != "") {
+		return fmt.Errorf("path %q must be a folder in the repo, like frontend or apps/site: letters, digits, _ . - and no hidden or node_modules folder. Leave it out for the root", a.Path)
 	}
 	if !workerPattern.MatchString(a.Worker) {
 		return fmt.Errorf("worker %q must be lower-case letters, digits and dashes", a.Worker)
@@ -127,7 +134,34 @@ func (a app) validate(file, zone string) error {
 	if dup := firstDuplicate(froms); dup != "" {
 		return fmt.Errorf("redirect from %q is listed twice", dup)
 	}
+	if h := a.APIHostname; h != "" {
+		label, ok := strings.CutSuffix(h, "."+strings.ToLower(zone))
+		if !ok || !hostnamePattern.MatchString(h) || strings.Contains(label, ".") {
+			return fmt.Errorf("api_hostname %q must be a lower-case hostname one label below %s, which is as far as the free certificate reaches", h, zone)
+		}
+		if slices.Contains(a.Domains, h) || slices.Contains(froms, h) {
+			return fmt.Errorf("api_hostname %q is also a domain or a redirect of the Worker", h)
+		}
+	}
 	return nil
+}
+
+func (a app) dirIn(checkout string) (string, error) {
+	dir := checkout
+	if a.Path == "" {
+		return dir, nil
+	}
+	for _, seg := range strings.Split(a.Path, "/") {
+		dir = filepath.Join(dir, seg)
+		fi, err := os.Lstat(dir)
+		if err != nil {
+			return "", fmt.Errorf("path %q of app %s: %w", a.Path, a.Name, err)
+		}
+		if !fi.IsDir() {
+			return "", fmt.Errorf("path %q of app %s: %s is not a real folder", a.Path, a.Name, dir)
+		}
+	}
+	return dir, nil
 }
 
 func firstDuplicate(s []string) string {
@@ -187,6 +221,9 @@ func loadCatalog(zone string) (catalog, error) {
 		for _, h := range append(slices.Clone(a.Domains), redirectSources(a)...) {
 			claim("hostname", h, a.Name)
 		}
+		if a.APIHostname != "" {
+			claim("hostname", a.APIHostname, a.Name)
+		}
 	}
 	if len(problems) > 0 {
 		return nil, errors.New(strings.Join(problems, "\n"))
@@ -222,13 +259,16 @@ func (c catalog) find(name string) (app, error) {
 	return app{}, fmt.Errorf("no app %q in %s. Available: %s", name, appsDir, strings.Join(c.names(), " "))
 }
 
-// hosts maps each hostname the catalog gives to a Worker to that Worker's name. cloudflare-check must
-// not call these unexpected, and no Worker route may send them to another script.
+// hosts maps each catalog hostname to the Worker that serves it, or to "" for an app's API hostname.
+// cloudflare-check must not call these unexpected, and no Worker route may send them to another script.
 func (c catalog) hosts() map[string]string {
 	out := map[string]string{}
 	for _, a := range c {
 		for _, h := range append(slices.Clone(a.Domains), redirectSources(a)...) {
 			out[h] = a.Worker
+		}
+		if a.APIHostname != "" {
+			out[a.APIHostname] = ""
 		}
 	}
 	return out
@@ -257,7 +297,14 @@ func cmdAppValidate(o opts) error {
 	}
 	for _, n := range cat.names() {
 		a := cat[n]
-		okf("%s: %s, worker %s, %d domain(s), %d redirect(s)", n, a.Kind, a.Worker, len(a.Domains), len(a.Redirects))
+		line := fmt.Sprintf("%s: %s, worker %s, %d domain(s), %d redirect(s)", n, a.Kind, a.Worker, len(a.Domains), len(a.Redirects))
+		if a.APIHostname != "" {
+			line += ", API " + a.APIHostname
+		}
+		if a.AssetsOnly {
+			line += ", assets only"
+		}
+		okf("%s", line)
 	}
 	return nil
 }

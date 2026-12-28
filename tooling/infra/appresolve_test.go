@@ -14,7 +14,7 @@ func TestAppResolvePrintsOnlyWhatTheWorkflowMayTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "repo=owner/Site\nworker=site\nkind=workers-static\ntemplate=next-static\n"
+	want := "repo=owner/Site\nworker=site\nkind=workers-static\ntemplate=next-static\npath=\n"
 	if out != want {
 		t.Errorf("output = %q, want %q", out, want)
 	}
@@ -22,6 +22,15 @@ func TestAppResolvePrintsOnlyWhatTheWorkflowMayTrust(t *testing.T) {
 		if k, _, ok := strings.Cut(line, "="); !ok || strings.ContainsAny(k, " \t") {
 			t.Errorf("%q is not a key=value line for $GITHUB_OUTPUT", line)
 		}
+	}
+}
+
+func TestAppResolvePrintsThePath(t *testing.T) {
+	appFiles(t, map[string]string{"site.yaml": strings.Replace(testApp, "worker: site", "worker: site\npath: apps/site", 1)})
+	var err error
+	out := captureStdout(t, func() { err = cmdAppResolve(opts{args: []string{"site"}}) })
+	if err != nil || !strings.HasSuffix(out, "\npath=apps/site\n") {
+		t.Errorf("output = %q, err = %v", out, err)
 	}
 }
 
@@ -40,6 +49,10 @@ func TestAppResolveRejectsWhatItCannotBuild(t *testing.T) {
 			[]string{"site"}, "is not one of"},
 		"unknown template": {map[string]string{"site.yaml": strings.Replace(testApp, "next-static", "rails", 1)},
 			[]string{"site"}, `build.template "rails" is not one of next-static`},
+		"path outside the repo": {map[string]string{"site.yaml": strings.Replace(testApp, "worker: site", "worker: site\npath: ../infra", 1)},
+			[]string{"site"}, "must be a folder in the repo"},
+		"newline in path": {map[string]string{"site.yaml": strings.Replace(testApp, "worker: site", "worker: site\npath: \"a\\nkind=x\"", 1)},
+			[]string{"site"}, "must be a folder in the repo"},
 		"newline in input": {map[string]string{"site.yaml": testApp}, []string{"site\nkind=oke"}, "no app"},
 	}
 	for name, c := range cases {

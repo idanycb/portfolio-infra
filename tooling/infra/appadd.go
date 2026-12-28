@@ -38,6 +38,9 @@ func appAddNeeds(a app) []need {
 	if len(a.Redirects) > 0 {
 		perms = append(perms, permRedirectsWrite)
 	}
+	if a.APIHostname != "" {
+		perms = append(perms, permDNSWrite, permTunnelRead)
+	}
 	return needs(perms...)
 }
 
@@ -95,7 +98,7 @@ func appAdd(c *cfClient, a app) error {
 	var sum summary
 	sum.worker = a.Worker
 	var zoneID string
-	if len(a.Domains) > 0 || len(a.Redirects) > 0 {
+	if len(a.Domains) > 0 || len(a.Redirects) > 0 || a.APIHostname != "" {
 		z, err := c.zone(c.cfg.Zone)
 		if err != nil {
 			return err
@@ -153,6 +156,19 @@ func appAdd(c *cfClient, a app) error {
 		}
 	}
 
+	if a.APIHostname != "" {
+		logf("API hostname")
+		created, err := c.ensureAPIRecord(zoneID, a.APIHostname)
+		if err != nil {
+			return err
+		}
+		if created {
+			okf("Created the proxied CNAME from %s to tunnel %s.", a.APIHostname, c.cfg.Tunnel.Name)
+		} else {
+			infof("%s already points to the tunnel.", a.APIHostname)
+		}
+	}
+
 	logf("Deploy token")
 	name, err := rotateDeployToken(c, a, tag)
 	if err != nil {
@@ -160,9 +176,13 @@ func appAdd(c *cfClient, a app) error {
 	}
 	sum.token = name
 
-	logf("Worker secrets")
-	if sum.secrets, err = promptSecrets(c, a.Worker); err != nil {
-		return err
+	if a.AssetsOnly {
+		infof("Worker %s is assets only, so it has no secrets to ask for.", a.Worker)
+	} else {
+		logf("Worker secrets")
+		if sum.secrets, err = promptSecrets(c, a.Worker); err != nil {
+			return err
+		}
 	}
 	printSummary(a, sum)
 	return nil
@@ -358,6 +378,9 @@ func printSummary(a app, s summary) {
 	fmt.Printf("  Worker:       %s (tag %s)\n", s.worker, s.tag)
 	fmt.Printf("  Domains:      %s\n", list(s.domains))
 	fmt.Printf("  Redirects:    %s\n", list(s.redirects))
+	if a.APIHostname != "" {
+		fmt.Printf("  API:          %s (CNAME to the tunnel)\n", a.APIHostname)
+	}
 	fmt.Printf("  Deploy token: %s, in %s environment %s\n", s.token, centralRepo, deployEnv(a))
 	fmt.Printf("  Secrets:      %s\n", list(slices.Clone(s.secrets)))
 }

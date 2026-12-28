@@ -43,6 +43,7 @@ jobs:
       worker: ${{ steps.resolve.outputs.worker }}
       kind: ${{ steps.resolve.outputs.kind }}
       template: ${{ steps.resolve.outputs.template }}
+      path: ${{ steps.resolve.outputs.path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -104,7 +105,10 @@ jobs:
       - name: Check out exactly the requested commit
         env:
           SHA: ${{ inputs.sha }}
-        run: '[[ "$(git -C app rev-parse HEAD)" == "$SHA" ]] || { echo "::error::The checkout is not at $SHA."; exit 1; }'
+          APP_PATH: ${{ needs.validate.outputs.path }}
+        run: |
+          [[ "$(git -C app rev-parse HEAD)" == "$SHA" ]] || { echo "::error::The checkout is not at $SHA."; exit 1; }
+          [[ "$(git -C app cat-file -t "$SHA:$APP_PATH")" == tree ]] || { echo "::error::$APP_PATH is not a folder at $SHA."; exit 1; }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: infra/go.mod
@@ -113,7 +117,7 @@ jobs:
         if: needs.validate.outputs.template == 'next-static'
         uses: ./infra/.github/app-templates/next-static
         with:
-          path: app
+          path: ${{ needs.validate.outputs.path && format('app/{0}', needs.validate.outputs.path) || 'app' }}
       - name: Pack the artifact
         working-directory: infra
         env:

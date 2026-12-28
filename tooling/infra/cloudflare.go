@@ -345,8 +345,7 @@ type checkResult struct {
 	result
 }
 
-// checkCloudflare compares the account with cloudflare.yaml. hosts maps each catalog hostname to the
-// Worker that serves it.
+// checkCloudflare compares the account with cloudflare.yaml. hosts is the catalog's hostnames (see catalog.hosts).
 func checkCloudflare(cfg cfConfig, st cfState, hosts map[string]string) []checkResult {
 	return []checkResult{
 		{fmt.Sprintf("zone: %s is active", cfg.Zone), checkZone(cfg, st)},
@@ -486,9 +485,9 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// checkDNS compares the zone's records with cloudflare.yaml. apps maps the hostnames the app
-// catalog gives to Workers: Cloudflare creates a proxied record for a custom domain and
-// app-add makes one for a redirect source, and they are the site's own, never to be deleted.
+// checkDNS compares the zone's records with cloudflare.yaml. apps is the catalog's hostnames:
+// Cloudflare creates a proxied record for a custom domain, and app-add makes one for a redirect
+// source and a CNAME to the tunnel for an API hostname. They are the apps' own, never to be deleted.
 func checkDNS(cfg cfConfig, st cfState, apps map[string]string) result {
 	owned := map[string]bool{} // targets of the app CNAMEs that may point at the tunnel
 	for _, t := range st.Tunnels {
@@ -513,7 +512,7 @@ func checkDNS(cfg cfConfig, st cfState, apps map[string]string) result {
 			lines = append(lines, "leftover of infra smoke: "+r.dnsRecord.String(), deleteHint(r))
 		case slices.ContainsFunc(cfg.DNS, func(d dnsRecord) bool { return d.matches(r.dnsRecord) }):
 		case strings.EqualFold(r.Type, "CNAME") && r.Proxied && owned[normContent("CNAME", r.Content)]:
-			if apps[name] == "" && !accessCovers(st.AccessHosts, name) {
+			if _, listed := apps[name]; !listed && !accessCovers(st.AccessHosts, name) {
 				lines = append(lines, "public: "+r.dnsRecord.String()+" is reachable through the tunnel and no Access app covers it", deleteHint(r))
 				continue
 			}

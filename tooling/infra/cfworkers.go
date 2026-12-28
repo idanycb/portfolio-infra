@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// What app-add and worker-secrets do to Cloudflare: Workers scripts, their custom
-// domains and secrets, the redirect behind a www record, and deploy tokens.
+// What app-add and worker-secrets do to Cloudflare: Workers scripts, their custom domains and
+// secrets, the redirect behind a www record, the record of an API hostname, and deploy tokens.
 
 // placeholderWorker answers until the first real deploy. Its code is never put over an existing Worker's.
 const placeholderWorker = `export default {
@@ -136,15 +136,21 @@ func (c *cfClient) ensureDomains(a app, zoneID string) (attached []string, err e
 
 // Redirects.
 
+func (c *cfClient) dnsRecordsAt(zoneID, host string) ([]liveRecord, error) {
+	live, err := listAll[liveRecord](c, "/zones/"+zoneID+"/dns_records", url.Values{"name": {host}})
+	if err != nil {
+		return nil, fmt.Errorf("list the DNS records of %s: %w", host, err)
+	}
+	return slices.DeleteFunc(live, func(r liveRecord) bool { return !strings.EqualFold(r.Name, host) }), nil
+}
+
 // ensureRedirectRecord makes sure a proxied DNS record exists at host, so requests reach
 // Cloudflare's edge, where the redirect rule answers them before any Worker runs.
 func (c *cfClient) ensureRedirectRecord(zoneID, host string) (created bool, err error) {
-	path := "/zones/" + zoneID + "/dns_records"
-	live, err := listAll[liveRecord](c, path, url.Values{"name": {host}})
+	live, err := c.dnsRecordsAt(zoneID, host)
 	if err != nil {
-		return false, fmt.Errorf("list the DNS records of %s: %w", host, err)
+		return false, err
 	}
-	live = slices.DeleteFunc(live, func(r liveRecord) bool { return !strings.EqualFold(r.Name, host) })
 	if slices.ContainsFunc(live, func(r liveRecord) bool { return r.Proxied }) {
 		return false, nil
 	}
@@ -152,7 +158,32 @@ func (c *cfClient) ensureRedirectRecord(zoneID, host string) (created bool, err 
 		return false, fmt.Errorf("%s has a DNS record that is not proxied (%s), so Cloudflare never sees its requests. Proxy it in the dashboard or delete it, then rerun", host, live[0].dnsRecord)
 	}
 	body := map[string]any{"type": "AAAA", "name": host, "content": "100::", "proxied": true, "ttl": 1, "comment": redirectRecordComment}
-	if err := c.do(http.MethodPost, path, nil, body, nil); err != nil {
+	if err := c.do(http.MethodPost, "/zones/"+zoneID+"/dns_records", nil, body, nil); err != nil {
+		return false, fmt.Errorf("create the DNS record for %s: %w", host, err)
+	}
+	return true, nil
+}
+
+const apiRecordComment = "API behind the tunnel, managed by infra app-add"
+
+func (c *cfClient) ensureAPIRecord(zoneID, host string) (created bool, err error) {
+	t, err := findTunnel(c, c.cfg.Tunnel.Name)
+	if err != nil {
+		return false, err
+	}
+	want := dnsRecord{Type: "CNAME", Name: host, Content: t.ID + ".cfargotunnel.com", Proxied: true}
+	live, err := c.dnsRecordsAt(zoneID, host)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(live, func(r liveRecord) bool { return want.matches(r.dnsRecord) }) {
+		return false, nil
+	}
+	if len(live) > 0 {
+		return false, fmt.Errorf("%s already has a DNS record (%s), but it must be the %s. Nothing was changed there: fix or delete it in the dashboard, then rerun", host, live[0].dnsRecord, want)
+	}
+	body := map[string]any{"type": want.Type, "name": host, "content": want.Content, "proxied": true, "ttl": 1, "comment": apiRecordComment}
+	if err := c.do(http.MethodPost, "/zones/"+zoneID+"/dns_records", nil, body, nil); err != nil {
 		return false, fmt.Errorf("create the DNS record for %s: %w", host, err)
 	}
 	return true, nil

@@ -35,6 +35,9 @@ func cmdWorkerSecrets(o opts) error {
 	if err != nil {
 		return err
 	}
+	if a.AssetsOnly {
+		return fmt.Errorf("app %s is assets only (%s/%s.yaml): it has no Worker code, so there are no secrets to manage", a.Name, appsDir, a.Name)
+	}
 	c, err := askToken("worker-secrets "+verb, needs(permWorkersScripts))
 	if err != nil {
 		return err

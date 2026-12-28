@@ -1,0 +1,11 @@
+name: findoc
+kind: workers-static
+repo: idanycb/findoc-rag
+path: frontend
+worker: findoc
+assets_only: true
+domains:
+  - findoc.danycb.com
+api_hostname: findoc-api.danycb.com
+build:
+  template: next-static

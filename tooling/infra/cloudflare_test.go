@@ -164,6 +164,38 @@ func TestCheckAcceptsTheWorkerAppRecordsOfTheCatalog(t *testing.T) {
 	}
 }
 
+func TestCheckAcceptsAnAPIHostnameOnlyAsACNAMEToTheTunnel(t *testing.T) {
+	cfg := mustConfig(t)
+	hosts := map[string]string{"api.example.com": ""}
+	for name, c := range map[string]struct {
+		record dnsRecord
+		ok     bool
+	}{
+		"the tunnel":     {dnsRecord{"CNAME", "api.example.com", "tun-1.cfargotunnel.com", true}, true},
+		"other case":     {dnsRecord{"CNAME", "API.example.com", "tun-1.cfargotunnel.com.", true}, true},
+		"not proxied":    {dnsRecord{"CNAME", "api.example.com", "tun-1.cfargotunnel.com", false}, false},
+		"another tunnel": {dnsRecord{"CNAME", "api.example.com", "tun-9.cfargotunnel.com", true}, false},
+		"an address":     {dnsRecord{"A", "api.example.com", "192.0.2.1", true}, false},
+		"another name":   {dnsRecord{"CNAME", "api2.example.com", "tun-1.cfargotunnel.com", true}, false},
+	} {
+		st := goodState(cfg)
+		st.DNS = append(st.DNS, liveRecord{"api1", c.record})
+		if dns := checkCloudflare(cfg, st, hosts)[4]; dns.ok != c.ok {
+			t.Errorf("%s: ok = %v\n%s", name, dns.ok, allText(dns))
+		}
+	}
+
+	st := goodState(cfg)
+	st.Routes = []workerRoute{{ID: "rt1", Pattern: "api.example.com/*", Script: "site"}}
+	if routes := checkCloudflare(cfg, st, hosts)[5]; routes.ok || !strings.Contains(allText(routes), "takes over api.example.com") {
+		t.Errorf("routes check:\n%s", allText(routes))
+	}
+	st.Routes[0].Script = "" // Workers disabled there: the tunnel still answers
+	if routes := checkCloudflare(cfg, st, hosts)[5]; !routes.ok {
+		t.Errorf("routes check:\n%s", allText(routes))
+	}
+}
+
 func TestCheckOutputIsIdenticalForIdenticalState(t *testing.T) {
 	cfg := mustConfig(t)
 	a, b := goodState(cfg), goodState(cfg)
