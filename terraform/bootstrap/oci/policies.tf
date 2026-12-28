@@ -30,6 +30,8 @@ locals {
     { permission = "inspect keys", scope = "compartment app" },
     { permission = "read keys", scope = "compartment app", conditions = [local.oke_key_condition] },
 
+    { permission = "manage autonomous-databases", scope = "compartment app" },
+
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.state_bucket] },
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.state_bucket] },
     { permission = "read buckets", scope = "compartment terraform", conditions = [local.local_bucket] },

@@ -48,6 +48,7 @@ func init() {
 		{"worker-secrets", "list|set|delete APP [KEY] [-y]", "List a Worker's secret names, set one (value at a hidden prompt) or delete one (asks for a per-run API token)", cmdWorkerSecrets},
 		{"functions-push", "", "Build the two function images for arm64 and push them to OCIR; prints the digest references for the tunnel-token stack", cmdFunctionsPush},
 		{"tunnel-rotate", "[-y]", "Rotate the tunnel token in OCI Vault now and wait for the outcome", cmdTunnelRotate},
+		{"database-rotate", "[-y]", "Give FinDoc's database user a new password, in the database and in Infisical; the first run creates the user", cmdDatabaseRotate},
 		{"tunnel", "", "Open a Bastion port forward to the private Kubernetes API and keep it up until Ctrl-C", cmdTunnel},
 		{"cluster-bootstrap", "[-y]", "Through the Bastion tunnel: find ESO's Infisical machine identity (confirms it unless -y), trust the cluster keys in Infisical, install Argo CD, apply the Argo CD projects and the root app", cmdClusterBootstrap},
 		{"cluster-projects", "", "Through the Bastion tunnel: apply kubernetes/projects and the root app (Argo CD never syncs the projects itself)", cmdClusterProjects},

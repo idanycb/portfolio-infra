@@ -24,7 +24,7 @@ func ormTFSeries() string { return ormTFVersion[:strings.LastIndex(ormTFVersion,
 
 // localOnlyStacks hold or create credentials CI must not reach. Their state
 // lives in a bucket CI cannot read, and the maintenance check skips them.
-var localOnlyStacks = []string{"tunnel-token"}
+var localOnlyStacks = []string{"database", "tunnel-token"}
 
 // Stack is one Terraform root module: terraform/bootstrap/<cloud> or terraform/stacks/<cloud>/<name>.
 type Stack struct {

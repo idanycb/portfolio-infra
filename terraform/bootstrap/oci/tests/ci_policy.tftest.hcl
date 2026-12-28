@@ -37,6 +37,11 @@ run "ci_is_read_only" {
     error_message = "CI may only inspect and read, plus the NSG read permissions that need `use`."
   }
 
+  assert {
+    condition     = !anytrue([for s in local.ci_statements : strcontains(s, "autonomous-databases")])
+    error_message = "CI may not reach the database, not even to read it."
+  }
+
   # `any-user` without these conditions would open the grant to every principal in the tenancy.
   assert {
     condition = alltrue([
