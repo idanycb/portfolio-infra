@@ -401,7 +401,7 @@ run "changes_to_the_functions_secrets_and_policies_email_the_operator" {
   }
 }
 
-run "failed_rotation_steps_email_the_operator" {
+run "failed_rotation_steps_and_foreign_connectors_email_the_operator" {
   command = apply
 
   assert {
@@ -410,8 +410,8 @@ run "failed_rotation_steps_email_the_operator" {
   }
 
   assert {
-    condition     = endswith(oci_sch_service_connector.changes.tasks[0].condition, " or logContent='*tunnel rotation step unsuccessful*'")
-    error_message = "The filter must match the message the rotation function logs for a failed step (FailedMessage in functions/internal/rotation)."
+    condition     = endswith(oci_sch_service_connector.changes.tasks[0].condition, " or logContent='*tunnel rotation step unsuccessful*' or logContent='*foreign tunnel connector*'")
+    error_message = "The filter must match the messages the rotation function logs for a failed step and a foreign connector (FailedMessage and ForeignMessage in functions/internal/rotation)."
   }
 }
 

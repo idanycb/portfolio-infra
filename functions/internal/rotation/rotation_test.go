@@ -546,7 +546,7 @@ func TestVerifyConnectionReportsForeignConnectorsWithoutEvicting(t *testing.T) {
 	if len(r.cf.deleted) != 0 {
 		t.Fatalf("VERIFY_CONNECTION evicted %v", r.cf.deleted)
 	}
-	if !strings.Contains(r.logs.String(), `"clientId":"thief"`) {
+	if !strings.Contains(r.logs.String(), `"msg":"foreign tunnel connector","clientId":"thief"`) {
 		t.Fatalf("foreign connector not logged: %s", r.logs)
 	}
 	r.cf.failOn["Connections"] = &cloudflare.Error{Op: "list tunnel connections", Status: 500}

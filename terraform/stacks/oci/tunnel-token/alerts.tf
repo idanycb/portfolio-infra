@@ -79,7 +79,8 @@ resource "oci_sch_service_connector" "secret_reads" {
 # The same connector mails failed rotation steps, from the rotation function's invoke log: the free allowance is two
 # connectors, and both are used. The function answers HTTP 200 even when a step fails (Vault reads the outcome from the
 # body), so its error metric stays silent. It logs this message instead (FailedMessage in functions/internal/rotation).
-# Vault retries a failed step, so one bad rotation can send several mails.
+# Vault retries a failed step, so one bad rotation can send several mails. It also mails a tunnel connector that
+# doesn't come from the cluster (ForeignMessage), which means someone else holds the tunnel token.
 locals {
   change_event_names = ["UpdateFunction", "UpdateApplication", "CreatePolicy", "UpdatePolicy", "DeletePolicy"]
 
@@ -89,12 +90,13 @@ locals {
     parent   = local.parent_compartment_id
   }
 
-  rotation_failed_message = "tunnel rotation step unsuccessful"
+  rotation_failed_message   = "tunnel rotation step unsuccessful"
+  foreign_connector_message = "foreign tunnel connector"
 
   change_filter = join(" or ", concat(
     [for name in local.change_event_names : "data.eventName='${name}'"],
     ["(data.eventName='UpdateSecret' and data.identity.principalId!='${oci_functions_function.rotate.id}')"],
-    ["logContent='*${local.rotation_failed_message}*'"],
+    [for m in [local.rotation_failed_message, local.foreign_connector_message] : "logContent='*${m}*'"],
   ))
 }
 

@@ -137,6 +137,8 @@ func (s *Service) Invoke(ctx context.Context, body []byte) Response {
 // matches this exact text (alerts.tf), so change both together.
 const FailedMessage = "tunnel rotation step unsuccessful"
 
+const ForeignMessage = "foreign tunnel connector"
+
 func (s *Service) finish(req Request, r Response) Response {
 	if r.ResponseCode != 200 {
 		s.Log.Error(FailedMessage, "step", string(req.Step), "responseCode", r.ResponseCode, "message", r.ReturnMessage)
@@ -368,7 +370,7 @@ func (s *Service) checkConnectors(ctx context.Context, t target, evict bool) {
 			continue
 		}
 		seen[c.ClientID] = true
-		s.Log.Warn("foreign tunnel connector", "clientId", c.ClientID, "originIp", c.OriginIP, "evicting", evict)
+		s.Log.Warn(ForeignMessage, "clientId", c.ClientID, "originIp", c.OriginIP, "evicting", evict)
 		if !evict {
 			continue
 		}
