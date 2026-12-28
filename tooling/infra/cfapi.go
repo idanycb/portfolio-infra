@@ -247,8 +247,7 @@ func (k scopeKind) String() string {
 	return [...]string{"account", "zone", "worker script"}[k]
 }
 
-// permission is a Cloudflare API token permission group. The name is its identity;
-// the id, when known, only rescues a group Cloudflare renamed.
+// permission is a Cloudflare API token permission group.
 type permission struct {
 	name, id string
 	scope    scopeKind
@@ -657,6 +656,9 @@ func (c *cfClient) checkPermissionNames(needed []need) error {
 
 // groupID is the id Cloudflare gives permission p: found by name, else by the id measured earlier.
 func (c *cfClient) groupID(p permission) (string, bool) {
+	if slices.ContainsFunc(c.groups, func(g permGroup) bool { return g.ID == p.id && strings.EqualFold(g.Name, p.name) }) {
+		return p.id, true
+	}
 	for _, g := range c.groups {
 		if strings.EqualFold(g.Name, p.name) {
 			return g.ID, true

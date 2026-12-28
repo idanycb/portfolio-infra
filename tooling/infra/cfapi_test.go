@@ -610,3 +610,13 @@ func TestAskTokenFailsWhenTheTableHasTheWrongIDForAGroup(t *testing.T) {
 		t.Errorf("a wrong id in the table passed: %v", err)
 	}
 }
+
+func TestAskTokenAcceptsTheTableIDWhenTwoGroupsShareTheName(t *testing.T) {
+	cfDir(t)
+	f := newFakeCF(t)
+	f.groups = append([]permGroup{{ID: "eb258a38ea634c86a0c89da6b27cb6b6", Name: permAppsRead.name}}, everyPermission()...)
+	f.grant(cloudflareCheckNeeds)
+	if _, _, err := asking(t, "cloudflare-check", cloudflareCheckNeeds); err != nil {
+		t.Errorf("the zone group listed first hid the account group in the table: %v", err)
+	}
+}
