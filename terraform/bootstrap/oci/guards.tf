@@ -17,13 +17,11 @@ resource "oci_limits_quota" "always_free" {
   depends_on = [module.compartments]
 }
 
-# Keeps the tunnel token compartments within free usage: one default (virtual) vault, no virtual private vault,
-# one API gateway, and one function app with one function and no provisioned concurrency.
 # Kept apart from the quota above so a family name Oracle rejects cannot block the compute and load balancer caps.
 resource "oci_limits_quota" "tunnel_free" {
   compartment_id = var.tenancy_ocid
   name           = "${local.tunnel_compartment}-always-free"
-  description    = "Caps the ${local.tunnel_compartment} and ${local.tunnel_delivery_compartment} compartments at free Vault and API Gateway usage."
+  description    = "Caps the ${local.tunnel_compartment} and ${local.tunnel_delivery_compartment} compartments at free Vault usage and one API gateway. Gateway calls are billed and not capped."
   freeform_tags  = var.freeform_tags
 
   statements = [
