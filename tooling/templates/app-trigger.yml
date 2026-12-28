@@ -5,14 +5,11 @@
 # credential, only the dispatch App's id and key, which `infra github-app-rotate` sets:
 #   variable INFRA_DISPATCH_APP_ID, secret INFRA_DISPATCH_APP_KEY
 # That App is installed only on idanycb/portfolio-infra, with only Actions: write.
-# The central workflow builds only commits that are on this repo's main, so the filters
-# below can be as narrow as the app likes without changing what is safe to build.
 name: deploy
 
 on:
   push:
-    branches: [main]
-    # paths: [src/**, public/**]  # optional: skip deploys for changes that do not affect the site
+    tags: ["v*"]
 
 permissions: {}
 
@@ -22,9 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
-          app-id: ${{ vars.INFRA_DISPATCH_APP_ID }}
+          client-id: ${{ vars.INFRA_DISPATCH_APP_ID }}
           private-key: ${{ secrets.INFRA_DISPATCH_APP_KEY }}
           owner: idanycb
           repositories: portfolio-infra
