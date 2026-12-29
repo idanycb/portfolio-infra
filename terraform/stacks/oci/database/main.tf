@@ -23,9 +23,7 @@ data "terraform_remote_state" "network" {
   }
 }
 
-data "oci_objectstorage_namespace" "this" {
-  compartment_id = var.tenancy_ocid
-}
+data "oci_objectstorage_namespace" "this" {}
 
 resource "random_password" "initial_admin" {
   length      = 30

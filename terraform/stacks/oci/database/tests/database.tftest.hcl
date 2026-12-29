@@ -31,9 +31,8 @@ override_data {
 }
 
 variables {
-  region       = "us-chicago-1"
-  oci_profile  = "MOCK"
-  tenancy_ocid = "ocid1.tenancy.oc1..mock"
+  region      = "us-chicago-1"
+  oci_profile = "MOCK"
 }
 
 run "free_and_closed_to_everyone_but_the_pods" {
