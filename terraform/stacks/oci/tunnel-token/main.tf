@@ -6,8 +6,6 @@ locals {
     "stack"       = "tunnel-token"
   }
 
-  # CI can write the network stack's remote state, and this stack is local-only. The OCIDs read from it are
-  # looked up in OCI and checked below (network.tf) instead of being trusted.
   network = data.terraform_remote_state.network.outputs
 
   parent_compartment_name   = "portfolio"

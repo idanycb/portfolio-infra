@@ -110,23 +110,23 @@ func TestCIRefusesToOpenAnyStack(t *testing.T) {
 	}
 }
 
-func TestLocalOnlyStacksKeepStateApartAndOutOfTheMaintenanceCheck(t *testing.T) {
+func TestCIHiddenStacksKeepStateApartAndOutOfTheMaintenanceCheck(t *testing.T) {
 	calls := repo(t)
 	os.Rename("terraform/stacks/oci/network", "terraform/stacks/oci/creds")
-	setVar(t, &localOnlyStacks, []string{"creds"})
+	setVar(t, &ciHiddenStacks, []string{"creds"})
 	if s := maintenanceStacks(); len(s) != 0 {
 		t.Errorf("the maintenance check covers %v", s)
 	}
 	t.Setenv("CI", "true")
 	if _, err := openLocal(opts{maintenance: true}, Stack{Name: "creds", Cloud: "oci", Dir: "terraform/stacks/oci/creds"}); err == nil || !strings.Contains(err.Error(), "refusing to run in CI") {
-		t.Errorf("maintenance opened a local-only stack in CI: %v", err)
+		t.Errorf("maintenance opened a hidden stack in CI: %v", err)
 	}
 	t.Setenv("CI", "")
 	if err := dispatch([]string{"init", "creds"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(readFile(t, calls), "-backend-config=bucket=tf-state-local") {
-		t.Errorf("local-only state not in tf-state-local:\n%s", readFile(t, calls))
+		t.Errorf("hidden state not in tf-state-local:\n%s", readFile(t, calls))
 	}
 }
 

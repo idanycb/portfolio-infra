@@ -38,7 +38,6 @@ locals {
     { permission = "manage objects", scope = "compartment terraform", conditions = [local.local_bucket] },
   ]
 
-  # The local-only tunnel-token stack. CI gets none of these.
   tunnel_group_grants = concat(
     [for p in ["vaults", "keys", "secret-family"] : { permission = "manage ${p}", scope = "compartment ${local.tunnel_compartment}" }],
     [

@@ -92,7 +92,7 @@ variable "state_bucket_name" {
 }
 
 variable "local_state_bucket_name" {
-  description = "Object Storage bucket holding state for the stacks applied only from the laptop (localOnlyStacks in tooling/infra/stacks.go). CI has no access to it. Must match localStateBucket there."
+  description = "Object Storage bucket holding state for the stacks hidden from CI (ciHiddenStacks in tooling/infra/stacks.go). CI has no access to it. Must match ciHiddenStateBucket there."
   type        = string
   default     = "tf-state-local"
 }

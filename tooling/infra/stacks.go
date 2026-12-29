@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	tfRoot           = "terraform"
-	stateBucket      = "tf-state"
-	localStateBucket = "tf-state-local"
+	tfRoot              = "terraform"
+	stateBucket         = "tf-state"
+	ciHiddenStateBucket = "tf-state-local"
 
 	// The newest Terraform that Resource Manager runs. Renovate moves it, together with
 	// BOOTSTRAP_TERRAFORM in terraform.yml, when Oracle's list of supported versions grows.
@@ -22,9 +22,9 @@ const (
 // ormTFSeries is ormTFVersion the way Resource Manager takes it: 1.5.x.
 func ormTFSeries() string { return ormTFVersion[:strings.LastIndex(ormTFVersion, ".")] + ".x" }
 
-// localOnlyStacks hold or create credentials CI must not reach. Their state
+// ciHiddenStacks hold or create credentials CI must not reach. Their state
 // lives in a bucket CI cannot read, and the maintenance check skips them.
-var localOnlyStacks = []string{"database", "tunnel-token"}
+var ciHiddenStacks = []string{"database", "tunnel-token"}
 
 // Stack is one Terraform root module: terraform/bootstrap/<cloud> or terraform/stacks/<cloud>/<name>.
 type Stack struct {
@@ -36,11 +36,11 @@ func (s Stack) Key() string { return s.Name + "/" + s.Cloud }
 // InORM reports whether the stack runs in OCI Resource Manager under the root identity.
 func (s Stack) InORM() bool { return s.Key() == "bootstrap/oci" }
 
-func (s Stack) LocalOnly() bool { return slices.Contains(localOnlyStacks, s.Name) }
+func (s Stack) HiddenFromCI() bool { return slices.Contains(ciHiddenStacks, s.Name) }
 
 func (s Stack) StateBucket() string {
-	if s.LocalOnly() {
-		return localStateBucket
+	if s.HiddenFromCI() {
+		return ciHiddenStateBucket
 	}
 	return stateBucket
 }

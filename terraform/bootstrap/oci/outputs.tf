@@ -7,7 +7,7 @@ output "state_bucket" {
 }
 
 output "local_state_bucket" {
-  description = "Bucket for the local-only stacks' state. CI has no access to it."
+  description = "Bucket for the state of the stacks hidden from CI, which has no access to it."
   value       = oci_objectstorage_bucket.local_state.name
 }
 

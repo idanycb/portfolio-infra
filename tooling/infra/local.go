@@ -44,7 +44,7 @@ type planMeta struct {
 
 var backendBlock = regexp.MustCompile(`(?m)^\s*backend\s+"oci"`)
 
-// ciRefusal is why no command but maintenance-check opens a stack in CI. That one only reads, and never a local-only stack.
+// ciRefusal is why no command but maintenance-check opens a stack in CI. That one only reads, and never a stack hidden from CI.
 func ciRefusal(s Stack) error {
 	return fmt.Errorf("refusing to run in CI: %s is planned, applied and read from the laptop only", s.Name)
 }
@@ -58,7 +58,7 @@ func openLocal(o opts, s Stack) (*localStack, error) {
 	if s.Cloud != "oci" {
 		return nil, fmt.Errorf("local runs for %q are not implemented yet", s.Cloud)
 	}
-	if inCI() && (!o.maintenance || s.LocalOnly()) {
+	if inCI() && (!o.maintenance || s.HiddenFromCI()) {
 		return nil, ciRefusal(s)
 	}
 	oci, err := o.authFor(s)

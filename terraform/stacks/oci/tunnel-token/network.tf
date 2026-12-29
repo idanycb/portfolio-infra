@@ -1,7 +1,3 @@
-# The network stack's remote state is writable by CI, but this stack is local-only and its functions act on what
-# these IDs point at: the rotation function evicts every tunnel connector that does not connect from
-# CLUSTER_EGRESS_IP. So the subnet, the NSGs and the NAT Gateway IP are looked up in OCI, and must live in the
-# network compartment and, for the NSGs, on the functions subnet's VCN. A forged ID fails the plan.
 data "oci_core_subnet" "functions" {
   subnet_id = local.network.subnet_ids.functions
 

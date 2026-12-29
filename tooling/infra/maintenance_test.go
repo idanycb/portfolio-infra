@@ -45,7 +45,7 @@ case "$*" in
 esac
 `
 
-// checkRepo is repo with network, oke and the local-only tunnel-token, and the fakes above.
+// checkRepo is repo with network, oke and the hidden tunnel-token, and the fakes above.
 func checkRepo(t *testing.T) (calls, state string) {
 	t.Helper()
 	calls, state = repo(t), t.TempDir()

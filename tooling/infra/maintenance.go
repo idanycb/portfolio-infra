@@ -29,7 +29,7 @@ const (
 // maintenanceStacks are the stacks CI may read.
 func maintenanceStacks() []Stack {
 	return slices.DeleteFunc(discoverStacks(), func(s Stack) bool {
-		return s.Cloud != "oci" || s.InORM() || s.LocalOnly()
+		return s.Cloud != "oci" || s.InORM() || s.HiddenFromCI()
 	})
 }
 

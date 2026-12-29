@@ -280,7 +280,7 @@ func (b runsBucketRef) contents() (held map[string][]cleanupRow, total int, err 
 // delete is the only call here that changes Object Storage, so it refuses every other bucket, and the state
 // buckets by name in case oldRunsBucket is ever edited.
 func (b runsBucketRef) delete(args ...string) error {
-	if b.name != oldRunsBucket || b.name == stateBucket || b.name == localStateBucket {
+	if b.name != oldRunsBucket || b.name == stateBucket || b.name == ciHiddenStateBucket {
 		return fmt.Errorf("refusing to delete anything in bucket %s", b.name)
 	}
 	_, err := b.oci.out(append(append([]string{"os"}, args...), "--namespace", b.ns, "--bucket-name", b.name, "--force")...)
