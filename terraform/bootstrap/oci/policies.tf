@@ -65,7 +65,7 @@ locals {
     "Allow group ${var.group_name} to ${g.permission} in ${g.scope}${length(try(g.conditions, [])) > 0 ? " where all { ${join(", ", g.conditions)} }" : ""}"
   ]
 
-  # Read-only, for the maintenance job: a drift plan of `network` and `oke` (with -lock=false, so it writes no lock
+  # Read-only, for the maintenance job: a drift plan of `network`, `oke` and `database` (with -lock=false, so it writes no lock
   # object) and the node image check. Only the laptop changes infrastructure, so never add `manage` here, nor a `use`
   # without a request.permission condition. Verbs come from the policy reference:
   # https://docs.oracle.com/en-us/iaas/Content/Identity/Reference/corepolicyreference.htm
@@ -86,10 +86,11 @@ locals {
       for p in ["read clusters", "read cluster-node-pools", "inspect instances", "inspect instance-images", "inspect vaults", "inspect keys"] :
       { permission = p, scope = "compartment app" }
     ],
+    [{ permission = "inspect autonomous-databases", scope = "compartment app" }],
     # The backend lists the bucket to find workspaces.
     [{ permission = "inspect objects", scope = "compartment terraform", conditions = [local.state_bucket] }],
     [
-      for stack in ["network", "oke"] :
+      for stack in ["network", "oke", "database"] :
       { permission = "read objects", scope = "compartment terraform", conditions = [local.state_bucket, "target.object.name = '${stack}/oci/terraform.tfstate'"] }
     ],
   )

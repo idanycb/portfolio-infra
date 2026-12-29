@@ -38,8 +38,11 @@ run "ci_is_read_only" {
   }
 
   assert {
-    condition     = !anytrue([for s in local.ci_statements : strcontains(s, "autonomous-databases")])
-    error_message = "CI may not reach the database, not even to read it."
+    condition = alltrue([
+      for s in local.ci_statements :
+      startswith(s, "Allow any-user to inspect autonomous-databases in compartment app ") if strcontains(s, "autonomous-database")
+    ])
+    error_message = "CI may only inspect the database: `read` would let it download a wallet."
   }
 
   # `any-user` without these conditions would open the grant to every principal in the tenancy.
