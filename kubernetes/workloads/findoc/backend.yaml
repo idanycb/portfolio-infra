@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: backend
-          image: ghcr.io/idanycb/findoc-rag-backend@sha256:d05080d494f00c618af573a1c4d937507ba55b7476106106102eb58868a872c9
+          image: ghcr.io/idanycb/findoc-rag-backend@sha256:a55c02c80e8fbe60586f8a4da47e717b430bff37dedb93639a0d4a6f41a04c97
           env:
             - name: SPRING_PROFILES_ACTIVE
               value: demo

@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: edgar-service
-          image: ghcr.io/idanycb/findoc-rag-edgar-service@sha256:da9ccb899391dc49c52edd7b3db8a3a7adfc43a10d6ecd2f58a92fc2605e4976
+          image: ghcr.io/idanycb/findoc-rag-edgar-service@sha256:ea06110feebb5fbf4f3558ad1707efdc4bebb7d76d99c20654b0cef74a28912b
           env:
             - name: EDGAR_IDENTITY
               valueFrom:
