@@ -61,7 +61,6 @@ resource "oci_sch_service_connector" "secret_reads" {
   target {
     kind                       = "notifications"
     topic_id                   = oci_ons_notification_topic.secret_reads.id
-    compartment_id             = local.tunnel_compartment_id
     enable_formatted_messaging = true
   }
 }
@@ -133,7 +132,6 @@ resource "oci_sch_service_connector" "changes" {
   target {
     kind                       = "notifications"
     topic_id                   = oci_ons_notification_topic.secret_reads.id
-    compartment_id             = local.tunnel_compartment_id
     enable_formatted_messaging = true
   }
 }
